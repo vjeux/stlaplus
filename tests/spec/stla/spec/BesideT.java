@@ -2,12 +2,15 @@ package stla.spec;
 
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
 import tlc2.value.impl.*;
 
 /**
- * BesideT LIBRARY SEED ROUNDS [THREADS]: several threads work out the same answers at the same moment, each on its own view of the values (`Terms.asked`), as the workers of `Crew` do, and what one step gives is what the next ones are about. Some questions fail for some values, some have no answer beside the others.
+ * BesideT LIBRARY SEED ROUNDS [THREADS [SECONDS]]: several threads work out the same answers at the same moment, each on its own view of the values (`Terms.asked`), as the workers of `Crew` do, and what one step gives is what the next ones are about. Some questions fail for some values, some have no answer beside the others.
  * All of them have to get the same answer to the same question, and it has to be the one that a single thread finds with values of its own. After each round everything is looked through, see `Terms.sound` and `Terms.finds`. The values and the answers begin small, so their tables grow while everybody uses them.
  * Then each thread asks other questions than the rest at the same moment, or the same ones in another order, and every answer is known: many of them want the same place in the table.
+ * Then each thread makes other values than the rest, so that different new values come into the tables at the same moment.
+ * At the end, for so many seconds (2), all of them make equal values at the same moment, see {@link #races}. That needs little time for each value, so with 0 rounds it is the test for a machine on which only this counts.
  */
 public final class BesideT {
   static Random r; static final int STEPS = 400, FIRST = 40;
@@ -32,6 +35,34 @@ public final class BesideT {
     return l;
   }
   static final class Hold { final Terms t; final int[] q; Hold() { Kept k = new Kept(); t = new Terms(k, 1L << 30); k.terms = t; List<Op> l = ops(); q = new int[l.size()]; for (int i = 0; i < q.length; i++) q[i] = t.number(question(t, l.get(i), i % 4 == 3 ? 1 + i / 4 % 4 : 0)); } }
+  /** A value for a number and a kind: x..x + 1, {x, x + 1}, <<x, x + 1>>, a function with some arguments, one with a model value among them, two functions that are equal to the tuple, and a number alone. */
+  static int value(Terms t, int x, int kind) {
+    int y = t.atom(Terms.INT, x), z = t.atom(Terms.INT, x + 1); switch (kind) {
+      case 0: return t.range(x, x + 1); case 1: return t.tuple(Terms.SET, new int[] {y, z}, 2); case 2: return t.tuple(Terms.TUPLE, new int[] {y, z}, 2);
+      case 3: case 4: { int m = 1 + x % 50, g = kind == 4 ? 1 : 0; int[] d = new int[m], v = new int[m]; for (int i = 0; i < m; i++) { d[i] = i < g ? t.atom(Terms.MOD, 0) : t.atom(Terms.INT, x + 2 * i); v[i] = y; } return t.function(Terms.FUNCTION, d, v); }
+      case 5: return t.function(Terms.FUNCTION, new int[] {t.atom(Terms.INT, 1), t.atom(Terms.INT, 2)}, new int[] {y, z}); case 6: return t.function(Terms.INTERVAL, new int[] {1}, new int[] {y, z});
+      default: return t.atom(Terms.INT, 1000000 + x);
+    }
+  }
+  private static final int KINDS = 8;
+  /** Kinds of values that are equal to each other: an interval and a set, and a tuple and two functions. */
+  private static final int[][] EQUAL = {{0, 1}, {2, 5, 6}};
+  /**
+   * All threads make values of the same class at the same moment, each one in its own form. Only one of them may be the first of the class, and all have to find the same one. Nobody goes on before all others are there, too, so nearly each value is such a race, and the numbers in it are another one: all want to
+   * put in the same value. What a thread finds it looks at right away: on ARM it could see a value before its class or its parts, if nobody took care of that. Answers how many values there were.
+   */
+  private static long races(ExecutorService x, int n, long seed, long nanos) throws Exception {
+    long all = 0, begin = System.nanoTime(); for (int k = 0; System.nanoTime() - begin < nanos; k++) {
+      Kept kept = new Kept(); Terms t = new Terms(kept, 1L << 30); kept.terms = t; t.cells = Arrays.copyOf(t.cells, 1 << 18); int m = 64 << k % 4, from = new Random(seed * 1000003 + k).nextInt(1 << 28); AtomicIntegerArray at = new AtomicIntegerArray(n * 16); List<Future<int[]>> l = new ArrayList<>(); Terms[] views = new Terms[n];
+      for (int c = 0; c < n; c++) { int me = c; Terms v = views[c] = new Terms(t); l.add(x.submit(() -> {
+        int[] f = new int[2 * m]; v.look(); try {
+          for (int i = 0; i < m; i++) { at.set(me * 16, i + 1); for (int o = 0; o < n; o++) for (int z = 0; at.get(o * 16) <= i; z++) if (z > 100) Thread.yield(); else Thread.onSpinWait(); int[] e = EQUAL[i % 2]; int g = value(v, from + 3 * i, e[(me + i / 2) % e.length]); f[2 * i] = g; f[2 * i + 1] = v.cls(g); if (v.count(g) != 2 || v.atom(i % 2 == 0 ? v.member(g, 1) : v.entry(g, 1)) != from + 3 * i + 1) throw new IllegalStateException("a value without its parts"); }
+        } finally { at.set(me * 16, Integer.MAX_VALUE); } return f; })); }
+      int[][] f = new int[n][]; for (int c = 0; c < n; c++) f[c] = l.get(c).get(300, TimeUnit.SECONDS); for (int i = 0; i < m; i++) for (int c = 0; c < n; c++) if (f[c][2 * i + 1] != t.cls(f[0][2 * i])) throw new IllegalStateException("two classes for equal values: " + t.value(t.word(f[c][2 * i])) + " and " + t.value(t.word(f[0][2 * i])));
+      if (k % 16 == 0) { t.sound(); for (Terms v : views) v.gives(); t.sound(); } all += m;
+    }
+    return all;
+  }
   public static void main(String[] a) throws Exception {
     System.load(a[0]); long seed = Long.parseLong(a[1]); int rounds = Integer.parseInt(a[2]), n = a.length > 3 ? Integer.parseInt(a[3]) : 4; tlc2.util.FP64.Init(1); TermsT.mod = new Value[] {ModelValue.make("m1"), ModelValue.make("m2"), ModelValue.make("m3")}; ModelValue.setValues();
     long steps = 0, none = 0; ExecutorService x = Executors.newFixedThreadPool(n, z -> { Thread t = new Thread(z); t.setDaemon(true); return t; });
@@ -72,6 +103,21 @@ public final class BesideT {
         return new long[] {had}; })); }
       for (Future<long[]> z : l) asked += z.get(300, TimeUnit.SECONDS)[0]; t.sound(); for (Terms v : views) v.gives(); t.sound();
     }
-    x.shutdown(); System.out.println(n + " threads, " + rounds + " rounds, " + steps + " steps, " + none + " of them without an answer, and " + asked + " questions apart: all the same");
+    // Then all of them make values that nobody has made before, each thread other ones than the rest, and now and then two of them the same one. The tables are small and grow meanwhile, so many of these want the same place in them. Of an interval and the set with the same members only one can be the first of its class.
+    long made = 0;
+    for (int k = 0; k < rounds; k++) {
+      Kept kept = new Kept(); Terms t = new Terms(kept, 1L << 30); kept.terms = t; int s = k, m = 300 << k % 4, all = m * n / 2; List<Future<long[]>> l = new ArrayList<>(); CyclicBarrier b = new CyclicBarrier(n); Terms[] views = new Terms[n]; for (int c = 0; c < n; c++) views[c] = new Terms(t);
+      // A third of them can only be made under the monitor, while the others go on.
+      Terms.Question q = new Terms.Question() { @Override long answer(long y, long z) { return t.word(value(t, (int) y, (int) z)); } @Override long beside(Terms v, long y, long z) { return (y * 7 + z) % 3 == 0 ? Terms.LATER : v.word(value(v, (int) y, (int) z)); } }; t.number(q); t.cells = Arrays.copyOf(t.cells, 1 << 22);
+      for (int c = 0; c < n; c++) { int me = c; l.add(x.submit(() -> {
+        Terms v = views[me]; v.look(); Random own = new Random(seed * 1000003 + s * 64L + me); long[] ask = new long[3], w = new long[2 * m]; b.await();
+        for (int i = 0; i < m; i++) { ask[0] = own.nextInt(all); ask[1] = own.nextInt(KINDS); ask[2] = q.number; if (!v.asked(ask, 0)) throw new IllegalStateException("no room"); w[2 * i] = ask[0] * KINDS + ask[1]; w[2 * i + 1] = v.said(ask[2], ask[0], ask[1]); }
+        return w; })); }
+      Map<Long, Long> one = new HashMap<>(); for (Future<long[]> z : l) { long[] w = z.get(300, TimeUnit.SECONDS); for (int i = 0; i < w.length; i += 2) { Long y = one.put(w[i], w[i + 1]); if (y != null && y != w[i + 1]) throw new IllegalStateException("two threads have different numbers for one value"); } } made += one.size();
+      t.sound(); for (Terms v : views) v.gives(); t.sound(); new Terms(t).finds(); Kept kept1 = new Kept(); Terms u = new Terms(kept1, 1L << 30); kept1.terms = u;
+      for (Map.Entry<Long, Long> e : one.entrySet()) { int y = (int) (e.getKey() / KINDS), z = (int) (e.getKey() % KINDS), v = value(u, y, z); if (u.print(v, 17) != t.print(f(e.getValue()), 17)) throw new IllegalStateException("another value: " + t.value(e.getValue()) + " and not " + u.value(u.word(v))); for (int same : z < 2 ? new int[] {0, 1} : z == 2 || z == 5 || z == 6 ? new int[] {2, 5, 6} : new int[0]) { Long o = one.get((long) y * KINDS + same); if (o != null && !t.equal(f(e.getValue()), f(o))) throw new IllegalStateException("two equal values are not: " + t.value(e.getValue()) + " and " + t.value(o)); } }
+    }
+    long races = races(x, n, seed, 1000000000L * (a.length > 4 ? Long.parseLong(a[4]) : 2));
+    x.shutdown(); System.out.println(n + " threads, " + rounds + " rounds, " + steps + " steps, " + none + " of them without an answer, and " + asked + " questions and " + made + " values apart, " + races + " values of all at the same moment: all the same");
   }
 }

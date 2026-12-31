@@ -28,7 +28,7 @@ final class Terms {
   private Full full() { full = true; return new Full(); }
   /** For the report: how many values of each kind there are, what the parts of this take, and how much of all memory is in use. */
   String size() {
-    long[] c = new long[16], w = new long[16]; for (int f = 1; f < end; ) { int k = kind(f), m = k <= MOD ? 1 : k == RANGE ? 2 : k == SET ? count(f) : k == WRITTEN ? 2 + parts(f) : 1 + count(f); c[k]++; w[k] += m + 2; f += m + 2; }
+    long[] c = new long[16], w = new long[16]; for (int f = 1; f < end; ) { if (cells[f] < 0) { f -= (int) cells[f]; continue; } int k = kind(f), m = k <= MOD ? 1 : k == RANGE ? 2 : k == SET ? count(f) : k == WRITTEN ? 2 + parts(f) : 1 + count(f); c[k]++; w[k] += m + 2; f += m + 2; }
     StringBuilder b = new StringBuilder("memory: ").append(n).append(" values, ").append(visits).append(" times for one of several workers, in ").append(end >> 17).append(" of ").append(cells.length >> 17).append(" MB:"); for (int k = 0; k < 16; k++) if (c[k] > 0) b.append(" kind ").append(k).append(": ").append(c[k]).append(" in ").append(w[k] >> 17).append(" MB,");
     return b.append(" their hashes ").append((forms.length + classes.length >> 18) + (runs.length >> 17)).append(" MB, answers ").append(table.length >> 17).append(" MB, dropped ").append(dropped).append(" times, pairs ").append(pair.most() >> 16).append(" MB; in use ").append(share.used() >> 20).append(" of ").append(share.most() >> 20).append(" MB, ").append(share.lent() >> 20).append(" of it states").toString();
   }
@@ -56,35 +56,71 @@ final class Terms {
   final Lists lists = new Lists(this);
   /**
    * The values themselves, if this is only what one of several workers sees of them while the others go on, see {@link Crew}; else null. The cells of a value never change once somebody else has its number, and they don't move while there are several workers, so everybody can read them without waiting. A worker makes a
-   * value in a place of its own (`aside`) and looks whether there is one like that. Only if there is none it takes the monitor of `base`, for as long as it takes to put it in, see `enter`. What else can be replaced by something larger meanwhile, everybody reads from `base` each time: `shown`, `known`, `answers`, and
+   * value in a place of its own (`aside`) and looks whether there is one like that. Only if there is none it puts it in, see `enter`, and it needs the monitor of `base` only for more cells or numbers. What else can be replaced by something larger meanwhile, everybody reads from `base` each time: `shown`, `known`, `answers`, and
    * the names in `Kept`. All that needs TLC's objects or its evaluator is done under the monitor by `base` itself, and a worker that comes to such a place asks (`no`). Why that is right: `spec/WHY.md`, section "Several workers that search together".
    */
   private final Terms base; /** All questions that there are when the phase begins. */ private Question[] all = new Question[0];
-  Terms(Terms of) { base = of; kept = of.kept; share = of.share; pair = of.pair; }
+  Terms(Terms of) { base = of; kept = of.kept; share = of.share; pair = of.pair; locks = null; }
   /** Before a phase begins. The values stay where they are until it ends. */
   void look() { synchronized (base) { cells = base.cells; base.shown = base.runs; base.known = base.forms; base.answers = table = base.table; some = (byte) base.types(); if (drops != base.dropped) { drops = base.dropped; next = until = 0; } if (all.length != base.questions.size()) all = base.questions.toArray(all); } }
   /** `runs` for the others: a larger array only stands here when all is in it. */
   private volatile long[] shown; /** The same for `forms`. */ private volatile int[] known; /** And for the table with the answers. */ private volatile long[] answers;
   /**
    * A value that a worker has made, with its hash and its type, or -1: the number of the one that is there already, or of a new one. In most cases somebody has made it before, and nobody has to wait for that: a value stands in `forms` only when all of it is there. What isn't there can come at any
-   * time, so whoever doesn't find it looks again under the monitor.
+   * time, so whoever doesn't find it looks again under one of `locks`. Its hash says which one, so nobody else can put in the same value meanwhile. Another value can take the same place in the table: then this one goes to the next (`Machine.takes`). The cells and the number of a new value come from a block
+   * that belongs to this worker, so that it needs nothing else that belongs to all.
    */
   private int enter(int kind, int k, long[] w, int m, long r, int h, int t) {
-    int[] l = base.known; int mask = l.length - 1, f; long top = (long) kind << 32 | k; long[] p = cells;
-    look: for (int q = spread(h) & mask; (f = Machine.shown(l, q)) != 0; q = q + 1 & mask) { if ((p[f + 1] & 0xfffffffffL) != top) continue; for (int i = 0; i < m; i++) if (p[f + 2 + i] != w[i]) continue look; return f; }
-    if (t < 0 || t == 0 && kind == SET) { t = type(kind, k, w, 0); if (kind == SET && t == 0) whole(w, m); } return base.entered(kind, k, w, m, r, h, t);
+    int f = seek(base.known, kind, k, w, m, h); if (f > 0) return f; visits++;
+    if (t < 0 || t == 0 && kind == SET) { t = type(kind, k, w, 0); if (kind == SET && t == 0) whole(w, m); }
+    if (TWICE && (kind >= SET && r != run(NOTHING, w, kind == SET ? 0 : 1, m) || h != hash(kind, k, r, w, 0, m) || t != type(kind, k, w, 0))) throw new IllegalStateException("another hash or type of a value");
+    // Before the lock: whoever has the monitor of `base` may wait for one of the locks, so nobody waits for that monitor with a lock.
+    if (stop - from < m + 2 || no1 == last1) base.supply(this, m + 2); f = from; long[] p = cells; System.arraycopy(w, 0, p, f + 2, m); p[f + 1] = (long) t << 36 | (long) kind << 32 | k;
+    synchronized (base.lock(h)) {
+      int g = base.seek(base.forms, kind, k, w, m, h); if (g > 0) return g; base.runs[no1] = r; p[f] = (long) no1++ << 32 | f; from += m + 2; if (from < stop) p[from] = from - stop; if (base.enters(f, h) != f) extra++; return f;
+    }
   }
-  /** How often somebody has come here. */ private long visits; long visits() { return visits; }
-  private synchronized int entered(int kind, int k, long[] w, int m, long r, int h, int t) {
-    visits++; crowd = true; try {
-      if (TWICE && (kind >= SET && r != run(NOTHING, w, kind == SET ? 0 : 1, m) || h != hash(kind, k, r, w, 0, m) || t != type(kind, k, w, 0))) throw new IllegalStateException("another hash or type of a value"); int f = find(kind, k, w, 0, m, h); if (f > 0) return f; room(m); more(); System.arraycopy(w, 0, cells, end + 2, m); return put(kind, k, m, r, h, t);
-    } finally { crowd = false; }
+  /** The form that has these words, or 0, while others put in new ones. */
+  private int seek(int[] l, int kind, int k, long[] w, int m, int h) {
+    int mask = l.length - 1, f; long top = (long) kind << 32 | k; long[] p = cells;
+    look: for (int q = spread(h) & mask; (f = Machine.shown(l, q)) != 0; q = q + 1 & mask) { if ((p[f + 1] & 0xfffffffffL) != top) continue; for (int i = 0; i < m; i++) if (p[f + 2 + i] != w[i]) continue look; return f; } return 0;
   }
+  /** A new value goes into the tables while others do the same with other ones; whoever calls this has the lock for its hash. All of it is there, and it stands for itself. Answers its class, which has to be there before anybody finds the value. */
+  private int enters(int f, int h) {
+    if (kind(f) == FUNCTION && count(f) > 0) marks(f); int c = f;
+    if (kind(f) == WRITTEN) c = cls(form(cell(f, 2))); else if (kind(f) > MOD) {
+      // Two values of one class can come at the same moment. They begin at the same place, so the second one meets the first one at the latest where that one has been faster.
+      int[] l = classes; int mask = l.length - 1, q = spread(hash(f)) & mask; for (; ; q = q + 1 & mask) { int g = Machine.shown(l, q); if (g == 0) { if (Machine.takes(l, q, f)) break; g = Machine.shown(l, q); } if (same(f, g)) { c = g; break; } }
+    }
+    cells[f] = cells[f] & -1L << 32 | c; int[] l = forms; int mask = l.length - 1, q = spread(h) & mask; while (Machine.shown(l, q) != 0 || !Machine.takes(l, q, f)) q = q + 1 & mask; return c;
+  }
+  /** For {@link #apart}: what the arguments of a function are. A model value is the first one. */
+  private void marks(int f) {
+    int d = form(cells[f + 2]), a = kind(d) == SET ? kind(member(d, 0)) : INT; long b = 1L << Math.min(count(f), 63); if (a == INT ? (numbers & b) != 0 : a != MOD || (named & b) != 0) return; // all but the first few
+    synchronized (marked) { if (a == INT) numbers |= b; else named |= b; }
+  }
+  private final Object marked = new Object();
+  /** Who puts in a value while others do the same, or looks for one that isn't there, has one of these, by the hash of the value. Who makes the tables larger has all of them, and the monitor of `base`. None of them shares a line of the processor's cache with another one. */
+  private static final class Lock { long a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p; } private static final int LOCKS = 64; private final Lock[] locks;
+  private Lock lock(int h) { return locks[(h * 0x9e3779b1) >>> 26]; }
+  private void all(int i, Runnable r) { if (i == LOCKS) r.run(); else synchronized (locks[i]) { all(i + 1, r); } }
+  /** For one of several workers: the next free cell of its block and the end of it; the next number that it may give and the end of these. It keeps them until there is no crew any more. What is left of a block has less than 0 in its first cell: how long it is. */
+  private int from, stop, no1, last1; /** So many of its values were not the first of their class, since it got numbers. */ private int extra;
+  /** The most cells and numbers that a worker gets at once. */ private static final int BLOCK = 1 << 12, NUMBERS = 64;
+  /** A new block for a worker where the old one has no more room for `need` cells, or no more numbers. */
+  private synchronized void supply(Terms v, int need) {
+    boolean was = crowd; crowd = true; try {
+      if (v.stop - v.from < need) { int left = cells.length - end; if (left < need) throw new Crowd(); int n = Math.max(need, Math.min(left >> 8, Math.max(BLOCK, (int) Math.min(8L * need, 1 << 20)))); v.from = end; v.stop = end += n; cells[v.from] = -n; }
+      // Each number counts as one more class until it is known that it isn't. So the tables always have enough room.
+      if (v.no1 == v.last1) { many -= v.extra; v.extra = 0; more(); int k = Math.max(1, Math.min(Math.min(NUMBERS, runs.length - n), (forms.length - n - many) / 256)); v.no1 = n; v.last1 = n += k; many += k; }
+    } finally { crowd = was; }
+  }
+  /** How often one of several workers did not find a value at once. */ private long visits; long visits() { return visits; }
   /** The number for a pair of types. */
   private synchronized int entered(int a, int b) { crowd = true; try { return type(a, b); } finally { crowd = false; } }
   /** Where the words of a function that is made can stand until `here`: they begin at `at`. */
   private long[] space(int m) { if (base != null) { at = 0; return aside(m); } room(m); at = end + 2; return cells; } private int at;
-  Terms(Kept kept, long bytes) { this.kept = kept; share = new Share(bytes); share.spare(this::loose); base = null; pair = new Pair(); number(pair); place(table); /* The first form of the class: a specification writes `{}` much more often than `1..0`, see `Pack`. */ tuple(SET, new int[0], 0); }
+  Terms(Kept kept, long bytes) { locks = new Lock[LOCKS]; for (int i = 0; i < LOCKS; i++) locks[i] = new Lock(); this.kept = kept; share = new Share(bytes); share.spare(this::loose); base = null; pair = new Pair(); number(pair); place(table); /* The first form of the class: a specification writes `{}` much more often than `1..0`, see `Pack`. */ tuple(SET, new int[0], 0); }
 
   // ---------------------------------------------------------------- values
 
@@ -173,17 +209,20 @@ final class Terms {
   private long[] aside(int n) { if (n > aside.length) aside = new long[2 * n]; return aside; } private long[] aside = new long[64];
   /** The form that has these words, or 0. */
   private int find(int kind, int k, long[] w, int o, int m, int h) {
+    if (crowd) return seek(forms, kind, k, o == 0 ? w : Arrays.copyOfRange(w, o, o + m), m, h);
     int mask = forms.length - 1, f; long top = (long) kind << 32 | k; long[] p = cells;
     look: for (int q = spread(h) & mask; (f = forms[q]) != 0; q = q + 1 & mask) { if ((p[f + 1] & 0xfffffffffL) != top) continue; for (int i = 0; i < m; i++) if (p[f + 2 + i] != w[o + i]) continue look; return f; } return 0;
   }
   private int put(int kind, int k, int m, long r, int h, int t) {
+    if (crowd) synchronized (lock(h)) {
+      // Another worker can have made it since somebody has looked. Then its words stand behind the end, and count for nothing.
+      int f = end, g = seek(forms, kind, k, Arrays.copyOfRange(cells, f + 2, f + 2 + m), m, h); if (g > 0) return g; cells[f + 1] = (long) t << 36 | (long) kind << 32 | k; runs[n] = r; cells[f] = (long) n++ << 32 | f; end += m + 2; if (enters(f, h) == f) many++; return f;
+    }
     if (wide > forms.length) grow(); // first of all: without memory for that, there is no such value
-    if (kind == FUNCTION && k > 0) { int d = form(cells[end + 2]), a = kind(d) == SET ? kind(member(d, 0)) : INT; long b = 1L << Math.min(k, 63); if (a == INT) numbers |= b; else if (a == MOD) named |= b; } // a model value is the first one
-    int f = end; long[] p = cells; p[f + 1] = (long) t << 36 | (long) kind << 32 | k; end += m + 2; runs[n] = r;
+    int f = end; long[] p = cells; p[f + 1] = (long) t << 36 | (long) kind << 32 | k; end += m + 2; runs[n] = r; if (kind == FUNCTION && k > 0) marks(f);
     p[f] = (long) n++ << 32 | f; // it stands for itself as long as its class is looked for
     int c = first(f); cells[f] = cells[f] & -1L << 32 | c;
-    // Other workers can find it from here on, see `enter`.
-    int[] l = forms; int mask = l.length - 1, q = spread(h) & mask; while (l[q] != 0) q = q + 1 & mask; if (crowd) Machine.show(l, q, f); else l[q] = f; return f;
+    int[] l = forms; int mask = l.length - 1, q = spread(h) & mask; while (l[q] != 0) q = q + 1 & mask; l[q] = f; return f;
   }
   /**
    * A number for what TLC would find in a value when it compares it with another one. If two values have the same one and it is not 0, TLC can compare them, whatever they are: atoms of one kind, sets whose members have one type, functions whose
@@ -222,16 +261,22 @@ final class Terms {
   private void more() {
     // The states need what is left, too, so the numbers only get an eighth more when twice as many would take a large part of it. The tables only work with a power of two. Usually no more than half of one is in use; where twice as long ones would take a large part, they get fuller, up to three quarters, and it takes longer to find a value there.
     long left = share.left(); int have = forms.length, more = n < values.length ? 0 : n * 12L <= left / 4 ? n : Math.max(1 << 10, n >> 3); long need = more * 12L + ((n + 1L + many) * 2 > have && (have * 8L <= left / 4 || (n + 1L) * 4 > have * 3L) ? have * 8L : 0); if (need == 0) return; if (!share.has(need)) throw full();
-    if (more > 0) try { Value[] v = Arrays.copyOf(values, n + more); runs = Arrays.copyOf(runs, n + more); values = v; if (crowd) shown = runs; } catch (OutOfMemoryError e) { throw full(); } if (need > more * 12L) wide = have * 2; share.take(need);
+    if (crowd) { all(0, () -> more(more, need, have)); return; } more(more, need, have);
+  }
+  private void more(int more, long need, int have) {
+    if (more > 0) try { Value[] v = Arrays.copyOf(values, n + more); runs = Arrays.copyOf(runs, n + more); values = v; if (crowd) shown = runs; } catch (OutOfMemoryError e) { throw full(); } if (need > more * 12L) wide = have * 2; share.take(need); if (crowd && wide > forms.length) grow();
   }
   /** Writes down in a table of answers where the cells stand. */
   private void place(long[] table) { if (Run.MACHINE > 0) try { Machine.cells(table, cells); } catch (LinkageError e) { } }
   /** How long the tables shall be, see `more`. */ private int wide;
   /** Larger tables. */
   private void grow() {
-    int k = forms.length * 2, mask = k - 1; int[] a = new int[k], b = new int[k]; for (int f : forms) if (f != 0) place(a, mask, f, key(f));
-    for (int c : classes) if (c != 0) place(b, mask, c, hash(c)); forms = a; classes = b; if (crowd) known = a;
+    // In the order in which the values stand in memory. In that of the old tables nearly every one of them comes from another place: with 2 million values that took 1.7 times as long.
+    int k = forms.length * 2, mask = k - 1; int[] a = new int[k], b = new int[k]; for (int f = 1; f < end; ) { if (cells[f] < 0) { f -= (int) cells[f]; continue; } int z = kind(f); place(a, mask, f, key(f)); if (z > MOD && z != WRITTEN && cls(f) == f) place(b, mask, f, hash(f)); f += room1(f); }
+    forms = a; classes = b; if (crowd) known = a;
   }
+  /** So many cells a value takes. */
+  private int room1(int f) { int k = kind(f); return 2 + (k <= MOD ? 1 : k == RANGE ? 2 : k == SET ? count(f) : k == WRITTEN ? 2 + parts(f) : 1 + count(f)); }
   private static void place(int[] t, int mask, int f, int h) { int q = spread(h) & mask; while (t[q] != 0) q = q + 1 & mask; t[q] = f; }
   /** The hash of a form that is there. */
   private int key(int f) { int k = kind(f), m = count(f); return hash(k, m, k < SET ? 0 : run(f), cells, f + 2, k < SET ? k == RANGE ? 2 : 1 : 0); }
@@ -469,7 +514,7 @@ private void each(int s, int m, int x) { if (apart()) for (int i = 0; i < m; i++
  * Whether there can be three values of which TLC can compare the second one with both others, but not the first one with the third one: model values with and without a type, or functions over 0..2, {0, 1, 2} and {m, 1, 2}, see `Filled.apart`.
  */
 private boolean apart() { return ((base == null ? this : base).numbers & (base == null ? this : base).named) != 0 || types() == 3; }
-/** How many arguments there were in functions whose arguments are numbers in a list, and in those with a model value among them, one bit for each number: only functions with equally many are compared further. */ private long numbers, named;
+/** How many arguments there were in functions whose arguments are numbers in a list, and in those with a model value among them, one bit for each number: only functions with equally many are compared further. Whoever finds a value also finds what stands here about it. */ private volatile long numbers, named;
 /** `s.member(x)` */
 /** Members that are looked at one after the other. */ private static final int FEW = 16;
 /** Whether a value is of the type that all members of a set have. Then TLC can compare it with each of them, and only one of its class is equal to it. The set has members. */
@@ -795,8 +840,8 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
   long[] cells() { return cells; }
   /** For tests, when nobody else is at work: every value that is there can be found without the monitor. */
   void finds() {
-    look(); long v = base.visits; for (int f = 1; f < base.end; ) { int k = kind(f), c = count(f), l = k <= MOD ? 1 : k == RANGE ? 2 : k == SET ? c : k == WRITTEN ? 2 + base.parts(f) : 1 + c; if (k != WRITTEN && add(k, c, Arrays.copyOfRange(cells, f + 2, f + 2 + l)) != f) throw new IllegalStateException("another number for a value"); f += l + 2; }
-    if (base.visits != v) throw new IllegalStateException("a value that nobody finds without the monitor");
+    look(); long v = visits; for (int f = 1; f < base.end; ) { if (cells[f] < 0) { f -= (int) cells[f]; continue; } int k = kind(f), c = count(f), l = k <= MOD ? 1 : k == RANGE ? 2 : k == SET ? c : k == WRITTEN ? 2 + base.parts(f) : 1 + c; if (k != WRITTEN && add(k, c, Arrays.copyOfRange(cells, f + 2, f + 2 + l)) != f) throw new IllegalStateException("another number for a value"); f += l + 2; }
+    if (visits != v) throw new IllegalStateException("a value that nobody finds without the monitor");
   }
   /** For tests: what `asked` has found, in the table that this worker looks at now. */
   long said(long k, long a, long b) { return table[look(table, k, a, b) + 3]; }
@@ -806,20 +851,21 @@ int permute(int f, int[] to, java.util.function.IntUnaryOperator part) {
     crowd = true; try { long half = table[0] + 1 >> 1; if (used >= half) { if (gone > used / 2 ? !filled(table.length) : !wider()) return 0; half = table[0] + 1 >> 1; } int r = (int) Math.max(1, Math.min(64, half - used >> 5)); used += r; return r; } finally { crowd = false; }
   }
   /** After a phase, when nobody else is at work: what it has not used, and the arrays, so that nobody keeps old ones. */
-  void gives() { synchronized (base) { base.used -= rest; rest = 0; cells = table = base.shown = base.answers = null; base.known = null; for (int i = 1; i < times.length; i++) if (times[i] > 0) { base.took(i, took[i], times[i]); took[i] = times[i] = 0; } } }
+  void gives() { synchronized (base) { base.visits += visits; visits = 0; base.many -= extra; extra = 0; base.used -= rest; rest = 0; cells = table = base.shown = base.answers = null; base.known = null; for (int i = 1; i < times.length; i++) if (times[i] > 0) { base.took(i, took[i], times[i]); took[i] = times[i] = 0; } } }
   private void took(long k, long t, long n) { int i = (int) k; if (i >= took.length) { took = Arrays.copyOf(took, 2 * i); times = Arrays.copyOf(times, 2 * i); } took[i] += t; times[i] += n; }
   /** `-Dstla.compile.crew.twice=true`, for tests: what a worker works out beside the others is worked out once more under the monitor, and after each phase everything is looked through, see `sound`. The code for each state alone, which `stla.compile.machine=2` compares with TLC, has no crew. */
   static final boolean TWICE = Boolean.getBoolean("stla.compile.crew.twice");
   /** For tests, when nobody else is at work: each value is there once and can be found, its class is the first one that is equal to it, and no question has two answers. */
   void sound() {
-    Map<String, Integer> had = new HashMap<>(); int m = 1;
+    Map<String, Integer> had = new HashMap<>(); int m = 1, own = 0; BitSet given = new BitSet(), firsts = new BitSet(); for (int c : classes) if (c != 0) firsts.set(c);
     for (int f = 1; f < end; m++) {
-      int k = kind(f), c = count(f), l = k <= MOD ? 1 : k == RANGE ? 2 : k == SET ? c : k == WRITTEN ? 2 + parts(f) : 1 + c; long[] w = Arrays.copyOfRange(cells, f + 2, f + 2 + l); Integer o = had.put(k + " " + c + " " + Arrays.toString(w), f);
-      if (o != null) throw new IllegalStateException("a value has two numbers: " + tlc(o) + ", " + o + " and " + f); if ((int) (cells[f] >>> 32) != m) throw new IllegalStateException("a value with another number");
-      if (find(k, c, w, 0, l, hash(k, c, k < SET ? 0 : run(NOTHING, w, k == SET ? 0 : 1, l), w, 0, l)) != f) throw new IllegalStateException("a value that nobody finds: " + tlc(f)); if (cls(f) != first(f)) throw new IllegalStateException("another class for " + tlc(f));
+      if (cells[f] < 0) { f -= (int) cells[f]; m--; continue; } int k = kind(f), c = count(f), l = k <= MOD ? 1 : k == RANGE ? 2 : k == SET ? c : k == WRITTEN ? 2 + parts(f) : 1 + c; long[] w = Arrays.copyOfRange(cells, f + 2, f + 2 + l); Integer o = had.put(k + " " + c + " " + Arrays.toString(w), f);
+      if (o != null) throw new IllegalStateException("a value has two numbers: " + tlc(o) + ", " + o + " and " + f); int i = (int) (cells[f] >>> 32); if (i <= 0 || i >= n || given.get(i)) throw new IllegalStateException("a value with the number of another one, or with none"); given.set(i);
+      if (find(k, c, w, 0, l, hash(k, c, k < SET ? 0 : run(NOTHING, w, k == SET ? 0 : 1, l), w, 0, l)) != f) throw new IllegalStateException("a value that nobody finds: " + tlc(f)); if (k > MOD && k != WRITTEN && cls(f) == f) { own++; if (!firsts.get(f)) throw new IllegalStateException("a class that nobody finds: " + tlc(f)); } if (cls(f) != first(f)) throw new IllegalStateException("another class for " + tlc(f)); if (k == FUNCTION && c > 0) { int d = domain(f), z = kind(d) == SET ? kind(member(d, 0)) : INT; if (z == INT && (numbers >>> Math.min(c, 63) & 1) == 0 || z == MOD && (named >>> Math.min(c, 63) & 1) == 0) throw new IllegalStateException("nobody knows of the arguments of " + tlc(f)); }
       if (type(f) != type(k, c, w, 0)) throw new IllegalStateException("another type for " + tlc(f)); f += l + 2;
     }
-    if (m != n) throw new IllegalStateException("another number of values"); if (shown != null && (shown != runs || known != forms || answers != table)) throw new IllegalStateException("workers look into an old table"); had.clear(); int answers = 0;
+    if (m > n) throw new IllegalStateException("more values than numbers"); int places = 0; for (int f : forms) if (f != 0) places++;
+    if (firsts.cardinality() != own || own > many || places != m - 1 || (n + many) * 4L > forms.length * 3L + 4L * LOCKS) throw new IllegalStateException(own + " classes, " + firsts.cardinality() + " of them in their table, and " + places + " values in tables with " + forms.length + " places, but " + many + " and " + (m - 1) + " were counted"); if (shown != null && (shown != runs || known != forms || answers != table)) throw new IllegalStateException("workers look into an old table"); had.clear(); int answers = 0;
     for (int p = 4; p < table.length; p += 4) { long k = table[p + 2]; if (k == 0) continue; answers++; if (k == GONE) continue; if (k < 0 || k > questions.size()) throw new IllegalStateException("a place without a question"); if (had.put(k + " " + table[p] + " " + table[p + 1], p) != null) throw new IllegalStateException("a question with two answers: " + Questions.what(this, k)); if (find(table, k, table[p], table[p + 1]) != p) throw new IllegalStateException("an answer that nobody finds"); }
     if (answers > used) throw new IllegalStateException("more answers than somebody has counted: " + answers + " and " + used);
   }

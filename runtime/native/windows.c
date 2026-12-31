@@ -797,6 +797,7 @@ int stla_signal_next(void) {
   return s;
 }
 void stla_pipes(void) { }
+void stla_files(int more) { }
 
 // ---------------------------------------------------------------- the C library
 

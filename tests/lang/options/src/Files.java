@@ -1,0 +1,2 @@
+/** How many files a program that this one starts may have open: as many as the system allows, unless somebody says otherwise. */
+public class Files { public static void main(String[] a) throws Exception { Process p = new ProcessBuilder("sh", "-c", "ulimit -S -n").redirectErrorStream(true).start(); System.out.print(new String(p.getInputStream().readAllBytes())); System.out.println(p.waitFor()); } }

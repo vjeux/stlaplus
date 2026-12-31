@@ -169,6 +169,16 @@ The first six have one cause: something that was true at one place of the code w
 
 **Several workers and values that TLC changes,** since 1.12.0: all workers have the same objects of the constants, and TLC lists or sorts them when somebody needs that. What the others find then depends on the timing, and the code has another timing. So specifications with such constants had no code with several workers. Now two kinds have it, because nobody can notice anything: sets that TLC can never list, such as `[term : Nat, type : {"a", "b"}]` (`Shared.never`), and records and tuples as arguments of an action whose fields stand in TLC's order already (`Unsorted.ordered`). `spec/WHY.md` says why.
 
+**Changed in 1.38.0, with more than eight workers:** they used to make many specifications slower. The 187 longest models now take 89 seconds with 32 workers and 98 with 8. With 1.37.0 it was 144 and 106. Three things were in the way:
+
+- Every new value, for example a record or a set, got its number under one lock for all. Now each worker writes its new values into cells of its own, and only those that may want to put in the same value wait for each other.
+- With many short pieces of work, most workers waited for the one monitor that they share, or for work that nobody had announced there yet. Now the pieces are longer if there are more workers, and only as many wake up as there is work for.
+- Linux has room for 64 open files at first. With several threads, the call that opens the next one took about 20 milliseconds, and with 32 workers there are 111 files. Now the program asks for that room before it has a second thread.
+
+How the workers wait for each other and wake each other is written down as a specification, `tests/spec/model/Line.tla`, and TLC finds no error in its 18 million states.
+
+**Repaired in 1.38.0:** with a low soft limit for open files, more than 80 workers ended with "Too many open files" (`ulimit -S -n 256`, a common limit on Macs). Java raises that limit itself when it starts, and now this program does, too. `-XX:-MaxFDLimit` leaves it as it is, as in Java.
+
 **Changed in 1.37.0, with temporal properties:** at its two early places, the search first asks whether there is a counterexample at all, and only then whether TLC would have looked there. The second question goes through all initial states, 3 million of them in one model, and mostly the first one says no.
 
 **Changed in 1.36.0, with several workers and temporal properties:** only one worker searched there, because the behavior graph has to be written in the order in which one worker finds the states. Now the others make the lists of next states and work out what the predicates say about each step, and the first worker writes the graph from these lists, state by state. So all that is printed is the same as with one worker. Of 187 long public models, the 68 with a temporal property take 43.3 seconds with eight workers instead of 53.2.

@@ -102,6 +102,22 @@ void stla_pipes(void) {
   sigaction(SIGPIPE, &a, 0);
   sigaction(SIGXFSZ, &a, 0);
 }
+/// Open files, before there is another thread. With `more`, the program may have as many as the system allows, as in Java: it raises its limit itself, and programs that it starts get that, too. On a Mac it asks for 10,240 at most (OPEN_MAX), as the manual of `setrlimit` there wants it. It never lowers what somebody has set.
+void stla_files(int more) {
+  struct rlimit l;
+  if (more && getrlimit(RLIMIT_NOFILE, &l) == 0) {
+    rlim_t most = l.rlim_max;
+#if defined(__APPLE__)
+    if (most > 10240) most = 10240;
+#endif
+    if (most > l.rlim_cur) { l.rlim_cur = most; setrlimit(RLIMIT_NOFILE, &l); }
+  }
+#if defined(__linux__)
+  // Linux has room for 64 of them at first. If a program with several threads needs more, the call that opens the next file waits until no processor looks into the old table any more, often for 20 milliseconds. TLC opens some files for each worker, so 32 workers come to 111. Now nobody has to wait. Where fewer
+  // files are allowed, it asks for less.
+  for (int n = 1000; n > 64; n /= 2) { int f = fcntl(2, F_DUPFD_CLOEXEC, n); if (f >= 0) { close(f); break; } }
+#endif
+}
 
 /// Signals that the program hears of. A signal can come at any place, so all it does is to write its number into a pipe, and a thread waits at the other end.
 #if defined(__APPLE__)

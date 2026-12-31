@@ -137,7 +137,7 @@ final class Store implements States {
   boolean first() { return live != null || Crew.ORDER || !Crew.KEYED && (pack.front != null || pack.keyed) || host.generated() < Crew.FIRST; }
   /** Several workers search together, if that is possible and worth it. True if they did. */
   private boolean together() {
-    if (crews >= 2 && crew == null) { if (first()) return line(); if (line != null) { line.close(); line = null; } }
+    if (crews >= 2 && crew == null) { if (first()) return line(); if (line != null) { if (line.speed() > 0) { spent = 1 << 30; single = (long) (line.speed() * spent); } line.close(); line = null; } } // how fast it is now, not at the beginning
     if (crews < 2 || !Crew.KEYED && (pack.keyed || pack.fills())) return false; long open = open(); Crew c = crew;
     if (c != null ? !c.ready(open) : open < Crew.least(single, spent)) return false; if (c == null) { if (old != null || live != null) { crews = 0; return false; } c = new Crew(this, crews); c.alone(single, spent); stop = tail = size; deep = 0; crew = c; }
     if (!share()) { crews = 0; return false; } if (!c.ready(open)) return false; long n = distinct(); if (!table(n + c.wants(n)) && !table(n + n / 8)) { crews = 0; return false; }

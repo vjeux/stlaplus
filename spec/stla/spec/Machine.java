@@ -56,6 +56,8 @@ final class Machine {
   /** The same as `answer` and `answered` for a table of smaller numbers. */
   @Fx("vm") static native void show(int[] a, int at, int v);
   @Fx("vm") static native int shown(int[] a, int at);
+  /** The same as `show` for a place that others may want, too: false if it isn't empty any more. */
+  @Fx("vm") static native boolean takes(int[] a, int at, int v);
   /** The same, until all questions have an answer. */
   static int go(long at, long[] regs, long[] out, Terms terms, Code c) {
     if (Run.MACHINE == 2) c.facts(regs, terms);

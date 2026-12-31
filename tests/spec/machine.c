@@ -78,6 +78,7 @@ JNIEXPORT jint JNICALL Java_stla_spec_Machine_answered(JNIEnv *e, jclass c, jlon
 JNIEXPORT jboolean JNICALL Java_stla_spec_Machine_claim(JNIEnv *e, jclass c, jlongArray table, jint at, jint k) { jlong *t = (*e)->GetPrimitiveArrayCritical(e, table, 0), none = 0; jboolean ok = __atomic_compare_exchange_n(t + at, &none, (jlong) k, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); (*e)->ReleasePrimitiveArrayCritical(e, table, t, 0); return ok; }
 JNIEXPORT void JNICALL Java_stla_spec_Machine_show(JNIEnv *e, jclass c, jintArray a, jint at, jint v) { jint *t = (*e)->GetPrimitiveArrayCritical(e, a, 0); __atomic_store_n(t + at, v, __ATOMIC_RELEASE); (*e)->ReleasePrimitiveArrayCritical(e, a, t, 0); }
 JNIEXPORT jint JNICALL Java_stla_spec_Machine_shown(JNIEnv *e, jclass c, jintArray a, jint at) { jint *t = (*e)->GetPrimitiveArrayCritical(e, a, 0); jint v = __atomic_load_n(t + at, __ATOMIC_ACQUIRE); (*e)->ReleasePrimitiveArrayCritical(e, a, t, 0); return v; }
+JNIEXPORT jboolean JNICALL Java_stla_spec_Machine_takes(JNIEnv *e, jclass c, jintArray a, jint at, jint v) { jint *t = (*e)->GetPrimitiveArrayCritical(e, a, 0), none = 0; jboolean ok = __atomic_compare_exchange_n(t + at, &none, v, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); (*e)->ReleasePrimitiveArrayCritical(e, a, t, 0); return ok; }
 JNIEXPORT void JNICALL Java_stla_spec_Machine_answer(JNIEnv *e, jclass c, jlongArray table, jint at, jlong k) {
   jlong *t = (*e)->GetPrimitiveArrayCritical(e, table, 0); ANSWERS(t, at); __atomic_store_n(t + at, k, __ATOMIC_RELEASE); (*e)->ReleasePrimitiveArrayCritical(e, table, t, 0);
 }

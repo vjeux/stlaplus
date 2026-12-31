@@ -13,7 +13,7 @@ import javax.tools.ToolProvider;
  *
  *     java tests/lang/options/Lines.java JAVA PORT [REGEX]
  *
- * `lines.txt` has the command lines: words with blanks between, in quotes to keep them, and variables of the environment in front. `files.txt` and `jars.txt` have the files that they name,
+ * `lines.txt` has the command lines: words with blanks between, in quotes to keep them, and variables of the environment in front. `FILES=N` isn't one of these: it lets the program have only N open files at first. `files.txt` and `jars.txt` have the files that they name,
  * and `src` the classes. Everything lies in a new directory, which goes away at the end.
  */
 public class Lines {
@@ -59,6 +59,8 @@ public class Lines {
     List<String> c = new ArrayList<>(List.of(program));
     Map<String, String> env = new HashMap<>();
     for (String w : words(line)) if (c.size() == 1 && w.matches("[A-Z_]+=(?s).*")) env.put(w.substring(0, w.indexOf('=')), w.substring(w.indexOf('=') + 1)); else c.add(w);
+    // The shell sets the limit for itself, and then it becomes the program.
+    String files = env.remove("FILES"); if (files != null) c.addAll(0, List.of("sh", "-c", "ulimit -S -n " + files + " && exec \"$@\"", "sh"));
     ProcessBuilder b = new ProcessBuilder(c).directory(dir.toFile()).redirectInput(new File("/dev/null"));
     b.environment().keySet().removeAll(List.of("CLASSPATH", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"));
     b.environment().putAll(env);
