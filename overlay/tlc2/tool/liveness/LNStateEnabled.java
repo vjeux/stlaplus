@@ -51,7 +51,7 @@ class LNStateEnabled extends LNState {
 	private byte quiet;
 	public final boolean eval(ITool tool, TLCState s1, TLCState s2) {
 		if (quiet == 0) { quiet = (byte) (tlc2.tool.impl.Once.quiet(tool, getContext(), this.pred, this.subscript) ? 2 : 1); }
-		if (quiet == 1 || !(tool instanceof tlc2.tool.impl.FastTool)) { return eval1(tool, s1, s2); } // after an error, TLC does it once more and writes down each expression that it comes to
+		if (quiet == 1 || tlc2.value.impl.Foreign.any || !(tool instanceof tlc2.tool.impl.FastTool)) { return eval1(tool, s1, s2); } // after an error, TLC does it once more and writes down each expression that it comes to
 		final tlc2.value.impl.Value k = known.value(s1);
 		if (k != null) { return ((tlc2.value.impl.BoolValue) k).val; }
 		final long w = tlc2.output.MP.warned;

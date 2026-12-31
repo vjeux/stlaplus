@@ -131,7 +131,7 @@ public final class Run {
   }
   /** TLC's check of temporal properties, or one that keeps the graph itself, see {@link Live}. That is for one worker, if nobody wants to see TLC's own graph or how often something is evaluated. */
   public static tlc2.tool.liveness.ILiveCheck live(tlc2.tool.liveness.LiveCheck c, ITool tool, tlc2.util.IStateWriter all) {
-    if (!ON || LIVE.equals("false") || TLCGlobals.getNumWorkers() != 1 && !STORE || TLCGlobals.DFIDMax != -1 || c.getNumChecker() == 0 || TLCGlobals.Coverage.isEnabled() || !all.isNoop() || !(tool instanceof Tool) || ((Tool) tool).getMode() != Tool.Mode.MC || Large.is((Tool) tool) || Held.in((Tool) tool) || Unsorted.in((Tool) tool, false)) return c;
+    if (!ON || LIVE.equals("false") || tlc2.value.impl.Foreign.any || TLCGlobals.getNumWorkers() != 1 && !STORE || TLCGlobals.DFIDMax != -1 || c.getNumChecker() == 0 || TLCGlobals.Coverage.isEnabled() || !all.isNoop() || !(tool instanceof Tool) || ((Tool) tool).getMode() != Tool.Mode.MC || Large.is((Tool) tool) || Held.in((Tool) tool) || Unsorted.in((Tool) tool, false)) return c;
     if (Boolean.getBoolean("tlc2.tool.liveness.statistics") || Boolean.getBoolean("tlc2.tool.liveness.LiveCheck.debug")) return c;
     Live l = new Live(c, (Tool) tool); if (!l.possible) count("no store: " + l.why); return l.used() && (l.possible || TLCGlobals.getNumWorkers() == 1) ? l : c;
   }
@@ -207,6 +207,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
     try { store((Store.Set) s, (Store.Queue) q, (Store.Trace) t, w); } finally { if (line != null) others(); }
   }
   private void store(Store.Set s, Store.Queue q, Store.Trace f, Worker w) throws java.io.IOException {
+    if (tlc2.value.impl.Foreign.any) { foreign(); return; }
     if (in != null && f.store == null) { // it was left in the middle of a state
       out();
     }
@@ -214,12 +215,17 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
       if (live != null && !live.used()) full = true;
       if (!machine || !engine.ready() || seen < enter || full) return;
       if (line != null) { if (!line.closed() && !line.close(w)) { if (line.deep()) { full = true; line.hope = false; } return; } done = together(); }
+      if (tlc2.value.impl.Foreign.any) { foreign(); return; } // one of the others has made such a value while this one waited for them
       Store.why = "other reasons"; in = Store.enter(this, engine, w, s, q, f, done); if (in == null && Deopt.ON) Deopt.once("store", "", "", "it can't begin: " + Store.why);
       if (in == null) { if (line != null && !q.wanted()) line.hope = false; out(); return; }
       entered++;
     }
     doing(SEARCH); try { in.run(); } finally { doing(TLC); }
     if (f.store == null) out();
+  }
+  /** The user has a class of his own that extends one of TLC's values: from here on TLC does everything, see `Foreign`. That is only noticed between two states, and in `Store.seen`, before a value of that class can get into a row. What the code still says about the present state is about expressions that don't come to such a value. */
+  private void foreign() throws java.io.IOException {
+    if (off && in == null) return; if (stored()) in.leave(); in = null; stop(); if (live != null) live.release(); if (Deopt.ON) Deopt.once("no code", "", "", "a class of the user's own that extends a value"); count("a class of the user's own: TLC goes on alone");
   }
   /** For `Tool.getState`: the initial state with this fingerprint, if the store has found it for a trace; else null. */
   public static TLCState first(Tool t, long fp) {
@@ -252,7 +258,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   // What TLC takes back costs as much as all states so far, so there must not be many tries.
   private void out() { if (in != null) { done = null; boolean more = in.full && in.anew() && live == null; full |= in.full && !more || live != null; if (more) { again(); return; } if (line != null) { line.hope = false; for (Run r : line.runs) r.done = null; } } in = null; enter = seen + wait; if (!Store.TEST && wait < 1 << 24) wait *= 4; }
   /** For `Worker`: whether the store has put the present state into its behavior graph. */
-  public boolean lived() throws java.io.IOException { return stored() && live != null && in.lived(); }
+  public boolean lived() throws java.io.IOException { if (tlc2.value.impl.Foreign.any && stored()) in.leave(); return stored() && live != null && in.lived(); }
   /** For `Worker`: whether the store keeps the next states of the present state, so that TLC does not need its own set of them. */
   public boolean counts() { if (!stored()) return false; in.counts(); return true; }
   /** For `Worker`: whether the store is in use; whether it has a state; and that it writes down where a new state came from. */
@@ -284,7 +290,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   static final boolean EXACT = !"false".equals(System.getProperty("stla.compile.exact"));
   /** Whether any code may be made. */
   static boolean can(Tool tool, tlc2.util.IStateWriter all) {
-    String s = !ON ? "the compiler is off" : (kind == ONE ? Engine.heap() : Engine.share()) < Engine.LEAST ? "too little memory" : tool.getActions().length > Engine.ACTIONS ? "too many actions" : TLCGlobals.setBound < Questions.LIMIT ? "a small -maxSetSize"
+    String s = !ON ? "the compiler is off" : tlc2.value.impl.Foreign.any ? "a class of the user's own that extends a value" : (kind == ONE ? Engine.heap() : Engine.share()) < Engine.LEAST ? "too little memory" : tool.getActions().length > Engine.ACTIONS ? "too many actions" : TLCGlobals.setBound < Questions.LIMIT ? "a small -maxSetSize"
         : all.isConstrained() ? "states outside of the constraints are written down" : TLCGlobals.Coverage.isEnabled() ? "coverage" : tool.getMode() != Tool.Mode.MC ? "no model checking" : Large.is(tool) ? "a large specification" : Held.in(tool) ? "a function or a filter with a body that somebody notices" : null;
     if (s == null) return !Unsorted.in(tool, !all.isNoop()); if (Deopt.ON) Deopt.once("no code", "", "", s); return false;
   }
@@ -382,13 +388,14 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
    * graph evaluates the same once more, and TLC ends with another exit code. In TLC there is hardly any time for that.
    */
   public void finish() {
-    TLCState s = due; due = null; boolean m = more; more = false; if (engine == null || off) return;
+    TLCState s = due; due = null; boolean m = more; more = false; if (engine == null || off || tlc2.value.impl.Foreign.any) return;
     if (s != null) try { if (live != null && engine.codes == null) Tests.fair(live, engine); engine.look(s); if (engine.useful()) { taught += engine.wrote(); machine = MACHINE > 0 && engine.machine(); } else stop(); } catch (OutOfMemoryError | Terms.Full e) { stop(); } catch (IllegalStateException e) { mistake(e); }
     else if (m) try { engine.make(); } catch (OutOfMemoryError | Terms.Full e) { stop(); }
   }
   public void next(Tool tool, INextStateFunctor to, TLCState s) {
     if (in != null && in.next(tool, host, s)) return;
     if (stored()) throw new IllegalStateException("a state that is not from the store");
+    if (tlc2.value.impl.Foreign.any) { if (!off) stop(); done = null; if (Deopt.ON) { Deopt.tlc++; Deopt.add("state", "", "", "a class of the user's own that extends a value"); } tool.getNextStates(to, s); return; }
     if (done != null) if (line != null ? line.over : host == null) done = null; else keep(s);
     if (waits) { if (Few.over(tool, worker.generated())) begin(); else { if (Deopt.ON) { Deopt.tlc++; Deopt.add("state", "", "", "few states so far"); } tool.getNextStates(to, s); return; } }
     if (engine == null && !off && !(line.hope && ++hoped < HOPE)) late();

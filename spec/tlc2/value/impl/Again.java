@@ -53,7 +53,7 @@ public final class Again {
   }
   /** Whether nobody can notice now that the condition isn't worked out again. */
   static boolean holds(final SetPredValue f) {
-    if (f.coverage || !(f.tool instanceof FastTool) || !names(f.con) || !same(f.inVal)) return false;
+    if (Foreign.any || f.coverage || !(f.tool instanceof FastTool) || !names(f.con) || !same(f.inVal)) return false;
     try { return ready((Tool) f.tool) ? stla.spec.Engine.still((Tool) f.tool, f.pred) : stla.spec.Engine.early((Tool) f.tool, f.pred); } catch (RuntimeException | StackOverflowError e) { return false; }
   }
   /** They were all. Null if TLC has to go through the set again. */

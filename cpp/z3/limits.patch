@@ -144,6 +144,119 @@ diff a/shell/main.cpp b/shell/main.cpp
              else if (strcmp(opt_name, "smt2") == 0) {
                  g_input_kind = IN_SMTLIB_2;
              }
+diff a/smt/mam.cpp b/smt/mam.cpp
+--- a/smt/mam.cpp
++++ b/smt/mam.cpp
+@@ -69,11 +69,7 @@
+         svector<signed char>             m_lbl2hash;        // cache: lbl_id -> hash
+ 
+         void mk_lbl_hash(unsigned lbl_id) {
+-            unsigned a = 17;
+-            unsigned b = 3;
+-            unsigned c = lbl_id;
+-            mix(a, b, c);
+-            m_lbl2hash[lbl_id] = c & (APPROX_SET_CAPACITY - 1);
++            m_lbl2hash[lbl_id] = decl_hash(lbl_id);
+         }
+ 
+     public:
+@@ -1908,8 +1904,10 @@
+         // Flat-assoc applications may have arbitrary number of arguments.
+         enode * get_first_f_app(func_decl * lbl, unsigned num_expected_args, enode * curr) {
+             enode * first = curr;
++            // sTLA+: each node knows the hash of its declaration, so most of the others are turned away without a look at their terms.
++            unsigned h = decl_hash(lbl->get_small_id());
+             do {
+-                if (curr->get_decl() == lbl && curr->is_cgr() && curr->get_num_args() == num_expected_args) {
++                if (curr->is_cgr() && curr->get_decl_hash() == h && curr->get_decl() == lbl && curr->get_num_args() == num_expected_args) {
+                     update_max_generation(curr, first);
+                     return curr;
+                 }
+@@ -1920,9 +1918,10 @@
+         }
+ 
+         enode * get_next_f_app(func_decl * lbl, unsigned num_expected_args, enode * first, enode * curr) {
++            unsigned h = decl_hash(lbl->get_small_id());
+             curr = curr->get_next();
+             while (curr != first) {
+-                if (curr->get_decl() == lbl && curr->is_cgr() && curr->get_num_args() == num_expected_args) {
++                if (curr->is_cgr() && curr->get_decl_hash() == h && curr->get_decl() == lbl && curr->get_num_args() == num_expected_args) {
+                     update_max_generation(curr, first);
+                     return curr;
+                 }
+@@ -3633,17 +3632,18 @@
+                         // Remark: equality is never in the inverted path index.
+                         if (curr_parent->is_eq())
+                             continue;
+-                        func_decl * lbl            = curr_parent->get_decl();
+-                        bool is_flat_assoc         = lbl->is_flat_associative();
++                        // sTLA+: none of these conditions changes anything, so the ones that only look at the node itself come first. They turn most parents away, and nobody has to fetch the terms of those.
++                        if (!filter.may_contain(curr_parent->get_decl_hash()) || curr_parent->is_marked())
++                            continue;
+                         enode * curr_parent_root   = curr_parent->get_root();
+                         enode * curr_parent_cg     = curr_parent->get_cg();
+                         TRACE(mam_path_tree, tout << "processing parent:\n" << mk_pp(curr_parent->get_expr(), m) << "\n";);
+                         TRACE(mam_path_tree, tout << "parent is marked: " << curr_parent->is_marked() << "\n";);
+-                        if (filter.may_contain(m_lbl_hasher(lbl)) &&
+-                            !curr_parent->is_marked() &&
+-                            (curr_parent_cg == curr_parent || !is_eq(curr_parent_cg, curr_parent_root)) &&
++                        if ((curr_parent_cg == curr_parent || !is_eq(curr_parent_cg, curr_parent_root)) &&
+                             m_context.is_relevant(curr_parent)
+                             ) {
++                            func_decl * lbl       = curr_parent->get_decl();
++                            bool is_flat_assoc    = lbl->is_flat_associative();
+                             path_tree * curr_tree = t;
+                             while (curr_tree) {
+                                 if (curr_tree->m_label == lbl &&
+diff a/smt/smt_enode.cpp b/smt/smt_enode.cpp
+--- a/smt/smt_enode.cpp
++++ b/smt/smt_enode.cpp
+@@ -48,6 +48,7 @@
+         n->m_cgc_enabled      = cgc_enabled;
+         n->m_iscope_lvl       = iscope_lvl;
+         n->m_lbl_hash         = -1;
++        n->m_decl_hash        = n->is_app() ? decl_hash(n->get_decl_id()) : 255;
+         n->m_proof_is_logged = false;
+         n->m_is_shared        = 2;
+         unsigned num_args     = n->get_num_args();
+diff a/smt/smt_enode.h b/smt/smt_enode.h
+--- a/smt/smt_enode.h
++++ b/smt/smt_enode.h
+@@ -54,6 +54,15 @@
+ 
+     class tmp_enode;
+ 
++    // sTLA+: the hash of the declaration with this number in the filters of the index of terms, see label_hasher in mam.cpp.
++    inline unsigned char decl_hash(unsigned lbl_id) {
++        unsigned a = 17;
++        unsigned b = 3;
++        unsigned c = lbl_id;
++        mix(a, b, c);
++        return c & (APPROX_SET_CAPACITY - 1);
++    }
++
+     /**
+        \brief Additional data-structure for implementing congruence closure,
+        equality propagation, and the theory central bus of equalities.
+@@ -81,6 +90,7 @@
+         unsigned            m_iscope_lvl;       //!< When the enode was internalized
+         bool                m_proof_is_logged;  //!< Indicates that the proof for the enode being equal to its root is in the log.
+         signed char         m_lbl_hash;         //!< It is different from -1, if enode is used in a pattern
++        unsigned char       m_decl_hash;        //!< sTLA+: decl_hash of its declaration, or 255 if its owner is no application. A tmp_enode has none.
+         /*
+           The following property is valid for m_parents
+           
+@@ -419,6 +429,10 @@
+             return static_cast<unsigned char>(m_lbl_hash);
+         }
+         
++        unsigned get_decl_hash() const {
++            return m_decl_hash;
++        }
++
+         approx_set & get_lbls() {
+             return m_lbls;
+         }
 diff a/util/memory_manager.cpp b/util/memory_manager.cpp
 --- a/util/memory_manager.cpp
 +++ b/util/memory_manager.cpp

@@ -199,7 +199,7 @@ public final class TLCStateMut extends TLCState implements Serializable {
    * the state queue.  We do that here.
    */
 	public final long fingerPrint() {
-		if (viewMap != null) return fingerPrint1();
+		if (viewMap != null || tlc2.value.impl.Foreign.any) return fingerPrint1();
 		long p = this.print;
 		if (p == 0) this.print = p = fingerPrint1();
 		return p;

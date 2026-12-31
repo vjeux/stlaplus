@@ -120,7 +120,7 @@ final class UserClass {
     values = new Object[statics];
     prims = new long[statics];
     Set<Integer> up = new LinkedHashSet<>();
-    for (Class<?> k = sup; k != null; k = k.getSuperclass()) up.add(k.id());
+    for (Class<?> k = sup; k != null; k = k.getSuperclass()) { up.add(k.id()); if (k.getName().equals("tlc2.value.impl.Value")) value(); }
     if (sup != null) for (Class<?> i : sup.allInterfaces()) up.add(i.id());
     for (Class<?> i : ifs) { up.add(i.id()); for (Class<?> j : i.allInterfaces()) up.add(j.id()); }
     int kind = ((access & 0x200) != 0 ? 1 : 0) | ((access & 0x400) != 0 ? 2 : 0) | ((access & 0x4000) != 0 ? 4 : 0);
@@ -132,6 +132,8 @@ final class UserClass {
     for (Meth m : meths) m.owner = self;
     for (Fld v : fields) { v.owner = self; v.user = this; }
   }
+  /** The user has a class of his own that extends one of TLC's values: see `tlc2.value.impl.Foreign`. Nobody can have an object of it yet. */
+  private static void value() { try { Class.forName("tlc2.value.impl.Foreign", true, ClassLoader.getSystemClassLoader()).getMethod("comes").invoke(null); } catch (ReflectiveOperationException e) { throw new LinkageError("tlc2.value.impl.Foreign"); } }
   private static int[] ints(Collection<Integer> l) { int[] r = new int[l.size()]; int n = 0; for (int i : l) r[n++] = i; return r; }
 
   // ---------------------------------------------------------------- types

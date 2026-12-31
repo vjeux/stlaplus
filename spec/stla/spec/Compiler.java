@@ -713,6 +713,7 @@ final class Compiler implements ToolGlobals {
     return !(v instanceof StringValue || v instanceof IntervalValue) || !Shape.wide(v);
   }
   static boolean plain(Value v) {
+    if (tlc2.value.impl.Foreign.any && tlc2.value.impl.Foreign.is(v)) return false;
     if (v instanceof IntValue || v instanceof BoolValue || v instanceof StringValue || v instanceof ModelValue || v instanceof IntervalValue) return true;
     if (tlc2.value.impl.Itself.plain(v)) return true; if (!plainly(v)) return false; tlc2.value.impl.Itself.found(v); return true;
   }

@@ -17,7 +17,7 @@ final class Sorting {
   private static final int LEAST = 8;
   /** How many members there are now, in order; 0 if TLC has to do it, and then nothing has changed. */
   static int sort(final Value[] l, final int n) {
-    if (Value.coverage) return 0; if (l[0] instanceof SetOfFcnsValue) return sizes(l, n) ? n : 0;
+    if (Value.coverage || Foreign.any) return 0; if (l[0] instanceof SetOfFcnsValue) return sizes(l, n) ? n : 0;
     if (n < LEAST || Filled.apart || Filled.types() != 1) return 0; for (int i = 0; i < n; i++) if (!Itself.clear(l[i])) return 0;
     try {
       int i = 1; while (i < n && Among.order(l[i - 1], l[i]) < 0) i++; if (i == n) return n;

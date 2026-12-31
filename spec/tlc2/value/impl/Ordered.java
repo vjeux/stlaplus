@@ -24,7 +24,7 @@ final class Ordered {
 
   /** The members in order; null if TLC has to do it, or has its list already. */
   static ValueEnumeration of(final EnumerableValue s) {
-    if (!ON || Value.coverage || Filled.itself(s) || Filled.apart || Filled.types() != 1) return null;
+    if (!ON || Foreign.any || Value.coverage || Filled.itself(s) || Filled.apart || Filled.types() != 1) return null;
     if (s instanceof UnionValue) return union((UnionValue) s) ? new Pass(s.elements()) : null;
     final long n = members(s, DEEP); return n < 0 || n > TLCGlobals.setBound ? null : new Pass(s.elements());
   }

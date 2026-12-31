@@ -16,7 +16,7 @@ public final class Itself {
   public static void found(final RecordValue v) { v.narrow = true; }
   /** If the answer is no, TLC's comparison goes on with the parts, and each of them asks again. So nobody looks deeper than this at once: else a long list, each part of which has the rest of it in it, would be gone through again from each place. */
   private static final int DEEP = 8;
-  static boolean clear(final Value v) { return clear(v, DEEP); }
+  static boolean clear(final Value v) { return !Foreign.any && clear(v, DEEP); }
   private static boolean clear(final Value v, final int d) {
     if (v instanceof IntValue || v instanceof StringValue || v instanceof BoolValue || v instanceof ModelValue) return true; if (d == 0) return false;
     if (v instanceof TupleValue) { final TupleValue t = (TupleValue) v; if (t.whole) return true; if (!clear(t.elems, d)) return false; t.whole = true; return true; }

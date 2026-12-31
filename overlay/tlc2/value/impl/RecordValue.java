@@ -754,7 +754,7 @@ public class RecordValue extends Value implements FunctionValue {
     // sTLA+: from the second time on, two numbers do
     Stamp p = this.print;
     if (p != null && p.turn == FP64.turn) return p.on(fp);
-    if (!Stamp.ON) return fingerPrint1(fp);
+    if (!Stamp.ON || Foreign.any) return fingerPrint1(fp);
     if (p == null) { fp = fingerPrint1(fp); this.print = Stamp.ONCE; return fp; }
     this.print = p = Stamp.of(fingerPrint1(FP64.One), fingerPrint1(0));
     return p.on(fp);

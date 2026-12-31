@@ -56,17 +56,22 @@ clang++ -std=c++17 -O1 -fno-rtti cpp/translator/*.cpp -lclang-cpp -lLLVM-23 -o /
 /tmp/translator all cpp/ls4/translate.txt <LS4 sources> /tmp/units
 ```
 
-Both are the originals with one change, `limits.patch` in their directories: they count their work and end when a limit is reached
+Both are the originals with some changes, `limits.patch` in their directories: they count their work and end when a limit is reached
 (`patch -p1 < cpp/z3/limits.patch` in Z3's `src`, `patch -p1 < cpp/ls4/limits.patch` in LS4 after tlapm's own patch).
-[Why and how](../ocaml/README.md#limits-that-count-work). Without `-limit` nothing is different.
+[Why and how](../ocaml/README.md#limits-that-count-work). Without `-limit` they do the same steps as the originals.
 
 Most of the places at which Z3 counts are not in its sources. `counts VARIABLE N DIRECTORY...` in `translate.txt` lets the translator add N to a variable of the program in each round of a loop that calls
 a function with the memory, and in each call of a function that calls itself, but not in the files of these directories. So no search can go on for long without being counted, and no place has
 to be found by hand. The program looks at the variable itself.
 
-One change makes Z3 quicker: the table with all of its terms begins with room for 10,240 of them and grows, as its other tables do. It had room for 532,480 from the
+Two changes make Z3 quicker. The table with all of its terms begins with room for 10,240 of them and grows, as its other tables do. It had room for 532,480 from the
 beginning. With this, the counts and a new profile the 2,471 questions of the proof manager that it can answer take 82.0 seconds of processor time instead of 87.4, and the original's 88.3. Without the
 slowest 5 percent it is 14.6 instead of 19.1, and 26.8 with the original.
+
+The other one is in the index in which Z3 looks for the terms that fit a pattern (`smt/mam.cpp`). It turns away most of the terms above a term by a hash of their function, but it had to go to the term and to the function to get it.
+Now each node of the search has this byte itself, in a place that was empty, and the checks that only need the node come first. With an `rlimit` of 12 million, 577 of the proof manager's questions, chosen at random, take 371 seconds instead of
+411, and 347 with the original. That changes no step of the search: for 2,682 questions of `tlapm` and the 10,058 below all answers are those of the original, and so are all statistics that Z3 prints, except for the one number named below, which
+is what it was before. With the limit of the proof manager each of the 2,682 ends as before, too, and the 30 longest that it answers need exactly as much counted work.
 
 ## How it is checked
 

@@ -29,12 +29,12 @@ public final class Once {
   final int tool; private final Entry[] kept = new Entry[64]; public Once(int t) { tool = t; }
   /** A copy of the value for this state, if there is one; else null. */
   public Value value(TLCState s) {
-    Entry e = kept[ME.get()]; if (e == null) return null; OpDeclNode[] l = s.getVars(); if (l.length != e.state.length) return null;
+    Entry e = kept[ME.get()]; if (e == null || Foreign.any) return null; OpDeclNode[] l = s.getVars(); if (l.length != e.state.length) return null;
     for (int i = 0; i < l.length; i++) if (s.lookup(l[i].getName()) != e.state[i]) return null; return e.value.make();
   }
   /** Nobody else has seen the value yet. `warned`: how many warnings there were before it was worked out. */
   public void keep(TLCState s, Value v, long warned) {
-    if (MP.warned != warned) return; OpDeclNode[] l = s.getVars(); IValue[] x = new IValue[l.length];
+    if (MP.warned != warned || Foreign.any) return; OpDeclNode[] l = s.getVars(); IValue[] x = new IValue[l.length];
     for (int i = 0; i < l.length; i++) { x[i] = s.lookup(l[i].getName()); if (!(x[i] instanceof Value) || !stla.spec.Engine.listed((Value) x[i])) return; }
     Plan c = Plan.of(v, MOST); if (c != null) kept[ME.get()] = new Entry(x, c);
   }

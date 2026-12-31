@@ -520,7 +520,7 @@ public final class Live implements ILiveCheck {
   /** `LiveCheck.addNextState`: TLC evaluates the predicates, in its own order. What they say goes into the graph here. */
   @Override public void addNextState(ITool t, TLCState s, long fp, SetOfStates next) throws IOException {
     if (states != null) throw new IllegalStateException("a state that TLC does not have");
-    if (used && again()) alone();
+    if (used && (tlc2.value.impl.Foreign.any || again())) alone();
     if (used && over && stopped && possible && alike == null && !closed && numbers.find(fp) == done) { if (tried || !last(t, s, next)) { alone(); tlc.addNextState(t, s, fp, next); } return; }
     int me = used ? numbers.find(fp) : -1;
     if (used && alike != null) { if (!stopped && me == done && alike(t, s, me, next)) return; alone(); }

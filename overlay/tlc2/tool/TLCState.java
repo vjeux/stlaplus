@@ -265,7 +265,7 @@ public abstract class TLCState implements Serializable {
 		}
 
 		// sTLA+: a value that is evaluated again belongs to a copy of the same state, and that has the same objects.
-		if (s1 instanceof TLCStateMut && s2 instanceof TLCStateMut && ((TLCStateMut) s1).holds((TLCStateMut) s2)) {
+		if (s1 instanceof TLCStateMut && s2 instanceof TLCStateMut && ((TLCStateMut) s1).holds((TLCStateMut) s2) && !tlc2.value.impl.Foreign.any) {
 			return PartialBoolean.YES;
 		}
 

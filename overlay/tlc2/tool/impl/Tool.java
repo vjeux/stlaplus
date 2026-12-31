@@ -249,7 +249,7 @@ public abstract class Tool
    * So it gets a chain of its own. That holds if no argument is an operator, since that one looks for its names in the chain of whoever applies it, and if no constant, variable or definition has a value in the chain, as in an instance and in ENABLED.
    */
   private final Context scope(final OpDefNode d, final ExprOrOpArgNode[] args, final Context c, final CostModel cm) {
-    if (d.closed == 0 || c.isOpen() || d.closed == 1 && !closed(d)) return this.getOpContext(d, args, c, true, cm, toolId);
+    if (d.closed == 0 || c.isOpen() || tlc2.value.impl.Foreign.any || d.closed == 1 && !closed(d)) return this.getOpContext(d, args, c, true, cm, toolId);
     final FormalParamNode[] formals = d.getParams(); Context c1 = c.shut(); for (int i = 0; i < args.length; i++) c1 = c1.cons(formals[i], this.getVal(args[i], c, true, cm, toolId)); return c1;
   }
   /** A name of a LET that is declared RECURSIVE and has no arguments finds the one of the call before in TLC's chain, if it is asked for in its own definition. */
@@ -281,17 +281,17 @@ public abstract class Tool
   final void constants(final ModuleNode[] all) { if (all == null) { if (this.quick) this.anew(); } else if (Quick.ON && this instanceof FastTool && !coverage) this.close(all); }
   private final void anew() { this.made++; this.rings = null; this.needs = null; }
   final Quick.Def quick(final SymbolNode d) {
-    if (d.closed != 2 && (d.closed == 0 || !closed(d))) return null; Quick.Def q = (Quick.Def) d.quick; if (q == null || q.tool != this.toolId || q.made != this.made) d.quick = q = new Quick.Def(d, this.toolId, this.made); return q;
+    if (tlc2.value.impl.Foreign.any || d.closed != 2 && (d.closed == 0 || !closed(d))) return null; Quick.Def q = (Quick.Def) d.quick; if (q == null || q.tool != this.toolId || q.made != this.made) d.quick = q = new Quick.Def(d, this.toolId, this.made); return q;
   }
   /** sTLA+: the value of an expression with no name around it, which is worked out once: a constant definition, or an assumption. */
   final Value whole(final ExprNode e, final int control) {
-    final Quick.Def q = this.quick ? Quick.whole(e, this) : null;
+    final Quick.Def q = this.quick && !tlc2.value.impl.Foreign.any ? Quick.whole(e, this) : null;
     return q == null ? this.eval(e, Context.Empty, TLCState.Empty, TLCState.Empty, control, CostModel.DO_NOT_RECORD) : Quick.call(q, this, NO_ARGS, Context.Empty, TLCState.Empty, TLCState.Empty, control, CostModel.DO_NOT_RECORD);
   }
   private static final ExprOrOpArgNode[] NO_ARGS = new ExprOrOpArgNode[0];
   /** sTLA+: whoever works out the condition of a filter for its members, see `Quick.Picks`; null if TLC has to. The name of the filter belongs to nobody else, so it has room for it. `one`: somebody only asks for one member, and a frame for that only pays off if there is a loop in the condition. */
   public final tlc2.value.impl.SetPredValue.Quick quick(final tlc2.value.impl.SetPredValue f, final boolean one) {
-    if (!this.quick || f.pstate == null || EvalControl.isEnabled(f.control) || EvalControl.isPrimed(f.control)) return null; final boolean name = f.vars instanceof FormalParamNode; if (!name && ((FormalParamNode[]) f.vars).length == 0) return null; final FormalParamNode at = name ? (FormalParamNode) f.vars : ((FormalParamNode[]) f.vars)[0];
+    if (!this.quick || tlc2.value.impl.Foreign.any || f.pstate == null || EvalControl.isEnabled(f.control) || EvalControl.isPrimed(f.control)) return null; final boolean name = f.vars instanceof FormalParamNode; if (!name && ((FormalParamNode[]) f.vars).length == 0) return null; final FormalParamNode at = name ? (FormalParamNode) f.vars : ((FormalParamNode[]) f.vars)[0];
     Quick.Picks p = (Quick.Picks) at.quick; if (p == null || p.tool != this.toolId || p.made != this.made) at.quick = p = new Quick.Picks(f.pred, name ? new FormalParamNode[] {at} : (FormalParamNode[]) f.vars, this, this.made); return one && !p.loop ? null : p.of(this, f);
   }
   /** sTLA+: which definitions can come back to themselves. */

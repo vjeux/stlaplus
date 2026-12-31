@@ -696,6 +696,7 @@ final class Store implements States {
   boolean seen(long fp, TLCState s) throws IOException {
     if (fresh != null || mine == null) throw new IllegalStateException("a state that nobody has asked for");
     int late = (int) (fp ^ fp >>> 32) & lately.length - 1; judged = null; if (lately[late] == fp && live == null && test[IMPLIED] == null && Run.MACHINE != 2) return true;
+    if (tlc2.value.impl.Foreign.any) { leave("a class of the user's own that extends a value"); return set.tlc.put(fp); }
     long[] w = engine.all(s);
     if (w == null && reform(s)) w = engine.all(s);
     if (w == null || !pack.fits(w, 1) && !widen(w) || !room(1)) { leave(w == null ? "a value that has no form" : "no memory for more states"); return set.tlc.put(fp); }

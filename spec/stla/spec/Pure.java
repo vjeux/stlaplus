@@ -58,6 +58,7 @@ final class Pure {
    */
   boolean finished(Value v) { return answer(done(v)); }
   private boolean done(Value v) {
+    if (Foreign.is(v)) return false; // nobody here knows what its methods do
     if (v instanceof LazyValue || v instanceof OpValue) return value(v); if (Compiler.plain(v) || !seen.add(v)) return true;
     if (v instanceof FcnLambdaValue) { FcnLambdaValue f = (FcnLambdaValue) v; FcnRcdValue l = f.fcnRcd; return l != null ? done(l) : of1(f.body) && all1(f.getCon()) && done(f.getParams().domains) && done(f.held()); }
     if (v instanceof SetPredValue) { SemanticNode e = Filled.condition((SetPredValue) v); if (e != null && !(of1(e) && all1(((SetPredValue) v).con))) return false; }
