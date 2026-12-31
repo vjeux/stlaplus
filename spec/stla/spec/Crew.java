@@ -31,8 +31,8 @@ final class Crew {
   static final boolean KEYED = Boolean.getBoolean("stla.compile.crew.keyed");
   /** What stands there for a row without a state instead of the number of the row that it came from. */
   static final int HOLE = Rows.NONE;
-  /** Why a phase ends: nothing is left; the table or the rows have to grow; TLC has to look at a state; the answers need more room than there is; somebody wants the workers to stop; a test wants it; the store is faster alone. */
-  private static final int LEFT = 0, GROW = 1, TLC = 2, TERMS = 3, STOP = 4, TESTED = 5, SLOW = 6; private static final String[] WHY = {"nothing left", "more room", "TLC", "answers", "stopped", "test", "slow"};
+  /** Why a phase ends: nothing is left; the table or the rows have to grow; TLC has to look at a state; the answers need more room than there is; somebody wants the workers to stop; a test wants it; the store is faster alone; it isn't certain how fast the store is alone. */
+  private static final int LEFT = 0, GROW = 1, TLC = 2, TERMS = 3, STOP = 4, TESTED = 5, SLOW = 6, AGAIN = 7; private static final String[] WHY = {"nothing left", "more room", "TLC", "answers", "stopped", "test", "slow", "measured again"};
 
   private final Store s; private int size; private final Hand[] hands;
   /**
@@ -202,11 +202,20 @@ final class Crew {
   /** The store has done some states alone. */
   void alone(long n, long nanos) {
     if (!FAST) return; pause -= n; single += n; spent += nanos; if (spent <= WHILE / 10 || single == 0) return;
-    alone = (double) single / spent; single = spent = 0; stale = false; pace(alone);
+    usual = usualTime > 0 ? usualStates / usualTime : 0; usualStates = usualStates * 7 / 8 + single; usualTime = usualTime * 7 / 8 + spent; alone = (double) single / spent; single = spent = 0; stale = false; pace(alone);
   }
+  /**
+   * What the measurements before the last one say together, the older ones less; 0 if there was none. The last one can have been a single state that took a hundred times as long as the others, for example because an array had to grow. Then all together look fast beside it, and in one model eight workers went on for five
+   * seconds although one alone was four times as fast. So if they are slower than what was usual before, they stop, and it is measured once more. That doesn't say yet who is faster: in other models the states take very different times, and most of them long, so what counts is still the last measurement.
+   */
+  private double usual, usualStates, usualTime;
+  /** Whether they are slower than the store usually was alone. */
+  private boolean doubt(long n, long t) { return FAST && usual > 0 && nanos + t > WHILE && together + n < (nanos + t) * usual * GAIN; }
+  /** `-Dstla.compile.crew.check=N`, for tests: each phase ends like that after so many nanoseconds. */ private static final long CHECK = Long.getLong("stla.compile.crew.check", 0);
   /** Whether they would have to be faster, if they have done so many states in so many nanoseconds more than those that are written down. */
   private boolean slow(long n, long t) { return FAST && alone > 0 && nanos + t > WHILE && together + n < (nanos + t) * alone * GAIN; }
   private void judge(long t) {
+    if (why == AGAIN) { together = nanos = 0; usualStates = usualTime = 0; stale = FAST; return; } // the next measurement counts, whatever it says
     if (slow(done - before, t)) { pause = penalty; penalty = Math.min(penalty * 2, 1 << 24); together = nanos = 0; } else if (nanos + t > WHILE) { penalty = 1 << 12; together = nanos = 0; } else { together += done - before; nanos += t; }
     stale = FAST && why == GROW;
   }
@@ -288,7 +297,7 @@ final class Crew {
   }
   /** The first worker comes by: somebody can want the workers to stop, TLC's reports need the numbers of now, and it can turn out that the store would be faster alone. */
   private void look() {
-    if (s.queue.wanted()) { finish(STOP); return; } s.host.done(made, NONE, 0, deepest); made = 0; if (++looks % LOOKS == 0 && slow(done - before, System.nanoTime() - begin)) finish(SLOW);
+    if (s.queue.wanted()) { finish(STOP); return; } s.host.done(made, NONE, 0, deepest); made = 0; if (++looks % LOOKS != 0) return; long t = System.nanoTime() - begin; if (slow(done - before, t)) finish(SLOW); else if (doubt(done - before, t) || CHECK > 0 && done > before && t > CHECK) finish(AGAIN);
   }
   private int deepest; private static final int LOOKS = WHILE < 100000 ? 1 : 16;
   /** From now on, the pieces with new states of a worker wait for somebody. */
