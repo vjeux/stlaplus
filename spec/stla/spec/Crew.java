@@ -214,10 +214,16 @@ final class Crew {
   /** `-Dstla.compile.crew.check=N`, for tests: each phase ends like that after so many nanoseconds. */ private static final long CHECK = Long.getLong("stla.compile.crew.check", 0);
   /** Whether they would have to be faster, if they have done so many states in so many nanoseconds more than those that are written down. */
   private boolean slow(long n, long t) { return FAST && alone > 0 && nanos + t > WHILE && together + n < (nanos + t) * alone * GAIN; }
+  /**
+   * How many phases in a row a state that only TLC can do has ended before the store alone would have needed as long for the states in it. Where one such state comes after the other, a phase costs as much as waking the others, and does nearly nothing. So after each of these the store works alone for twice as many states. In `delta_lake`, TLC does five of
+   * six states: with 32 workers there were 381 phases for 257 states. Most other phases that end early have a question: after that the store goes on with code, and so do all others. In `StopWhen` there are more than a hundred of these at the beginning, and TLC never does a state. So it only counts if TLC has done one since the phase before (`tlc1`: how many it had done by then).
+   */
+  private int brief; private long tlc1;
   private void judge(long t) {
+    final boolean soon = FAST && why == TLC && alone > 0 && done - before < t * alone && Run.byTlc > tlc1; tlc1 = Run.byTlc; if (!soon && done > before) brief = 0;
     if (why == AGAIN) { together = nanos = 0; usualStates = usualTime = 0; stale = FAST; return; } // the next measurement counts, whatever it says
     if (slow(done - before, t)) { pause = penalty; penalty = Math.min(penalty * 2, 1 << 24); together = nanos = 0; } else if (nanos + t > WHILE) { penalty = 1 << 12; together = nanos = 0; } else { together += done - before; nanos += t; }
-    stale = FAST && why == GROW;
+    stale = FAST && why == GROW; if (soon) { pause = Math.max(pause, 64L << brief); if (brief < 16) brief++; }
   }
 
   // ---------------------------------------------------------------- in the order of one worker

@@ -746,7 +746,7 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
         // Assert.check(this.domain != null)
         int dlen = this.domain.length;
         if (Mixed.apart) Filled.sorts(this.domain, dlen); // sTLA+
-        if (!Foreign.any && Among.ordered(this.domain, dlen)) return; // sTLA+: if a value is missing, TLC fails while it sorts
+        if (!Foreign.any && this.values != null && this.values.length >= dlen && Among.ordered(this.domain, dlen)) return; // sTLA+: if a value is missing, TLC fails while it sorts, each time that somebody asks. An operator of the user's can make such a function, and ask it itself
         for (int i = 1; i < dlen; i++) {
           int cmp = (this.domain[0] != null ? Among.order(this.domain[0], this.domain[i]) : this.domain[0].compareTo(this.domain[i])); // sTLA+: the same
           if (cmp == 0) {

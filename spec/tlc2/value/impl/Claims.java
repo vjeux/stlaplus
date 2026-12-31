@@ -26,7 +26,7 @@ public final class Claims {
   /** Deeper than this nobody looks: then TLC does it. */ private static final int DEEP = 200;
   /** Whether this value and all that is in it are made like TLC's own. What has been looked at before stays so ({@link Itself#plain}). */
   private static boolean right(final Value v, final int d) {
-    if (v == null || d > DEEP) return false; if (v instanceof IntValue || v instanceof StringValue || v instanceof BoolValue || v instanceof ModelValue || v instanceof IntervalValue || v instanceof UserValue) return true; if (Itself.plain(v) || known(v)) return true;
+    if (v == null || d > DEEP) return false; if (v instanceof ModelValue) return listed((ModelValue) v); if (v instanceof StringValue) return ((StringValue) v).val != null; if (v instanceof IntValue || v instanceof BoolValue || v instanceof IntervalValue || v instanceof UserValue) return true; if (Itself.plain(v) || known(v)) return true;
     if (v instanceof TupleValue) { final Value[] l = ((TupleValue) v).elems; return right(l, d) && known(v, l.length); }
     if (v instanceof SetEnumValue) { final SetEnumValue s = (SetEnumValue) v; final ValueVec e = s.elems; if (e == null) return false; final Value[] l = e.toArray(); return right(l, d) && (!s.isNormalized() || ordered(l)) && known(v, l.length); }
     if (v instanceof RecordValue) { final RecordValue r = (RecordValue) v; return r.names != null && r.values != null && r.names.length == r.values.length && names(r.names, r.isNormalized() || shares) && right(r.values, d) && known(v, r.values.length); }
@@ -37,14 +37,16 @@ public final class Claims {
     if (v instanceof UnionValue) { final UnionValue s = (UnionValue) v; return right(s.set, d + 1) && (s.realSet == null || right(s.realSet, d + 1)); }
     if (v instanceof SubsetValue) { final SubsetValue s = (SubsetValue) v; return right(s.set, d + 1) && (s.pset == null || right(s.pset, d + 1)); }
     if (v instanceof SetOfFcnsValue) { final SetOfFcnsValue s = (SetOfFcnsValue) v; return right(s.domain, d + 1) && right(s.range, d + 1) && (s.fcnSet == null || right(s.fcnSet, d + 1)); }
-    if (v instanceof SetOfTuplesValue) { final SetOfTuplesValue s = (SetOfTuplesValue) v; return right(s.sets, d) && (s.tupleSet == null || right(s.tupleSet, d + 1)); }
-    if (v instanceof SetOfRcdsValue) { final SetOfRcdsValue s = (SetOfRcdsValue) v; return s.names != null && s.values != null && s.names.length == s.values.length && names(s.names, true) && right(s.values, d) && (s.rcdSet == null || right(s.rcdSet, d + 1)); }
+    if (v instanceof SetOfTuplesValue) { final SetOfTuplesValue s = (SetOfTuplesValue) v; return right(s.sets, d) && s.sets.length != 0 && (s.tupleSet == null || right(s.tupleSet, d + 1)); } // of no sets: TLC never comes to an end with its members
+    if (v instanceof SetOfRcdsValue) { final SetOfRcdsValue s = (SetOfRcdsValue) v; return s.names != null && s.values != null && s.names.length != 0 && s.names.length == s.values.length && names(s.names, true) && right(s.values, d) && (s.rcdSet == null || right(s.rcdSet, d + 1)); }
     return v instanceof SetPredValue || v instanceof FcnLambdaValue; // TLC has made these: the user has them from an argument. Any other one is worked out at each use, or isn't a value of TLC's
   }
   /**
    * Whether this very object, with more than `FEW` parts, was right before. An operator can give back the same large table in each state. It stays right: nobody but TLC writes into it, which sorts it. A class of the user's that could do so isn't harmless (`java.lang.Writes`), and then nobody looks here.
    */
   private static boolean known(final Value v) { return v instanceof SetEnumValue ? ((SetEnumValue) v).right : v instanceof TupleValue ? ((TupleValue) v).right : v instanceof FcnRcdValue ? ((FcnRcdValue) v).right : v instanceof RecordValue && ((RecordValue) v).right; }
+  /** Whether TLC's list of all model values has this one. An operator can make one while TLC runs (`ModelValue.make`), and only `add` puts it into the list. The compiled code has a number for each of the list. */
+  private static boolean listed(final ModelValue v) { final ModelValue[] l = ModelValue.mvs; return l != null && v.index < l.length && l[v.index] == v; }
   private static final int FEW = 16;
   private static boolean known(final Value v, final int n) { if (n > FEW) { if (v instanceof SetEnumValue) ((SetEnumValue) v).right = true; else if (v instanceof TupleValue) ((TupleValue) v).right = true; else if (v instanceof FcnRcdValue) ((FcnRcdValue) v).right = true; else ((RecordValue) v).right = true; } return true; }
   private static boolean right(final Value[] l, final int d) { if (l == null) return false; for (final Value x : l) if (!right(x, d + 1)) return false; return true; }

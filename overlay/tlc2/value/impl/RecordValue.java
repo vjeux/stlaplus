@@ -371,7 +371,7 @@ public class RecordValue extends Value implements FunctionValue {
       if (len != rcd.names.length) return false;
   	  // First, compare the (equicardinal) domains.
       if (this.names != rcd.names) for (int i = 0; i < len; i++) { // sTLA+: many records have the same list
-        if (this.names[i] != rcd.names[i] && !(this.names[i].equals(rcd.names[i]))) {
+        if ((this.names[i] != rcd.names[i] || this.names[i] == null) && !(this.names[i].equals(rcd.names[i]))) {
         	return false;
         }
       }
@@ -543,14 +543,14 @@ public class RecordValue extends Value implements FunctionValue {
    */
   public final Value select(final UniqueString name, final tlc2.tool.impl.Expr at) {
     if (!this.isNorm && TLCGlobals.getNumWorkers() != 1) return this.lookup(name);
-    final UniqueString[] l = this.names; final int k = at.place; if (k < l.length && (l[k] == name || l[k].equals(name))) return this.values[k];
-    for (int i = 0; i < l.length; i++) if (l[i].equals(name)) { if (k == 0 || k != tlc2.tool.impl.Expr.NOWHERE && TLCGlobals.getNumWorkers() == 1) at.place = i; return this.values[i]; }
+    final UniqueString[] l = this.names; final int k = at.place; if (k < l.length && (l[k] == name || name.equals(l[k]))) return this.values[k];
+    for (int i = 0; i < l.length; i++) if (name.equals(l[i])) { if (k == 0 || k != tlc2.tool.impl.Expr.NOWHERE && TLCGlobals.getNumWorkers() == 1) at.place = i; return this.values[i]; }
     return null;
   }
 
   /** sTLA+: where a field is, or -1; `k`: where it was in the last record that came by. Nobody else may be sorting it now. TLC takes the first field with this name, and an operator of the user's can make a record that has it twice. So if there is such an operator (`Claims.brings`), `k` is always `Expr.NOWHERE` or 0, and all of them are looked at from there on. */
   public final int place(final UniqueString name, final int k) {
-    final UniqueString[] l = this.names; if (k < l.length && (l[k] == name || l[k].equals(name))) return k; for (int i = 0; i < l.length; i++) if (l[i].equals(name)) return i; return -1;
+    final UniqueString[] l = this.names; if (k < l.length && (l[k] == name || name.equals(l[k]))) return k; for (int i = 0; i < l.length; i++) if (name.equals(l[i])) return i; return -1; // in this order, as in TLC: Java says something else about a name that is null
   }
 
   // Comparing UniqueStrings locks nothing, so the search may hold the lock.
@@ -652,7 +652,7 @@ public class RecordValue extends Value implements FunctionValue {
 
   private final void sort() {
         int len = this.names.length;
-        if (!Foreign.any) { int in = 1; while (in < len && this.names[in - 1].compareTo(this.names[in]) < 0) in++; if (in >= len) return; } // sTLA+: they are in order already. If a name or a value is missing, TLC fails while it sorts
+        if (!Foreign.any && this.values != null && this.values.length >= len && (len == 0 || this.names[0] != null)) { int in = 1; while (in < len && this.names[in - 1].compareTo(this.names[in]) < 0) in++; if (in >= len) return; } // sTLA+: they are in order already. If a name or a value is missing, TLC fails while it sorts
         for (int i = 1; i < len; i++) {
           int cmp = this.names[0].compareTo(this.names[i]);
           if (cmp == 0) {

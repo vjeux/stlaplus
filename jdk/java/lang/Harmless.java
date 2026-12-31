@@ -49,6 +49,7 @@ public final class Harmless {
         String of = name(b, at, u2(b, at[i] + 1)); int d = at[u2(b, at[i] + 3)]; String m = text(b, at, u2(b, d + 1));
         if (of.equals("java/lang/Class") && t != 9 && !OF_A_CLASS.contains(m)) return "Class." + m; if (of.startsWith("java/lang/invoke/") && !BY_JAVAC.contains(of)) return of + "." + m;
         if ((m.equals("setData") || m.equals("getData")) && tools(of)) return of + "." + m;
+        if (t != 9 && (of.equals("util/UniqueString") && (m.equals("initialize") || m.startsWith("set")) || of.equals(V + "ModelValue") && m.equals("init"))) return of + "." + m; // then numbers that others have kept stand for something else
       }
     }
     for (String s : all) {

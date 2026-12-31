@@ -1,7 +1,7 @@
 // Copyright (c) 2003 Compaq Corporation.  All rights reserved.
 package tla2sany.parser;
 
-import tla2sany.utilities.Vector;
+import java.util.Arrays;
 import util.UniqueString;
 
 /***************************************************************************
@@ -10,24 +10,16 @@ import util.UniqueString;
 
 public class OperatorStack implements tla2sany.st.SyntaxTreeConstants {
 
-  private final Vector<Vector<OSelement>> StackOfStack = new Vector<>(10);
-    /***********************************************************************
-    * The actual OperatorStack object.  It appears to be a vector of       *
-    * vectors of OSElement objects.  A stack appears to be represented by  *
-    * a vector v where v.elementAt(v.size()-1) is the top element of the   *
-    * stack.                                                               *
-    ***********************************************************************/
+  // sTLA+: each expression has a stack of its own, and only the last one is used. So they all stand one after the other in two arrays, one with the nodes and one with the operators, which are null for an expression. That was a vector of vectors
+  // of objects, one for each element.
+  private SyntaxTreeNode[] nodes = new SyntaxTreeNode[64];
+  private Operator[] ops = new Operator[64];
+  /** Where the last stack begins, and how many elements it has. */
+  private int from, size;
+  /** Where those before it begin, and how many stacks there are. */
+  private int[] starts = new int[32];
+  private int depth;
 
-  // sTLA+: the ones that are not needed any more. The parser wants a new one for each expression.
-  private final Vector<Vector<OSelement>> spare = new Vector<>(10);
-
-  private Vector<OSelement> CurrentTop = null;
-    /***********************************************************************
-    * Appears to be the stack of OSelement objects at the top of the       *
-    * OperatorStack.  It equals null if OperatorStack is empty.  Does it   *
-    * equal null only if OperatorStack is empty?  J-Ch says yes.           *
-    ***********************************************************************/
-    
   private ParseErrors PErrors;
 
   private Operator fcnOp;
@@ -41,37 +33,55 @@ public class OperatorStack implements tla2sany.st.SyntaxTreeConstants {
     PErrors = pe;
     fcnOp = Operators.getOperator( UniqueString.uniqueStringOf("[") ); }
 
-// could be optimized to reuse memory
+  /** Checked as in the vector that was here: an element that isn't there is an ArrayIndexOutOfBoundsException without a text. */
+  private int at(int i) { if (i < 0 || i >= size) throw new ArrayIndexOutOfBoundsException(); return from + i; }
+  private SyntaxTreeNode node(int i) { return nodes[at(i)]; }
+  private Operator op(int i) { return ops[at(i)]; }
+  private boolean isOp(int i) { return op(i) != null; }
+  private void push(SyntaxTreeNode n, Operator o) {
+    int k = from + size;
+    if (k == nodes.length) { nodes = Arrays.copyOf(nodes, 2 * k); ops = Arrays.copyOf(ops, 2 * k); }
+    nodes[k] = n;
+    ops[k] = o;
+    size++;
+  }
+  private void set(int i, SyntaxTreeNode n) { nodes[at(i)] = n; ops[at(i)] = null; }
+  /** Takes away the elements from `i` on, up to the last but one: the last one is behind the others then. */
+  private void remove(int i) {
+    nodes[at(i)] = nodes[from + size - 1];
+    ops[at(i)] = ops[from + size - 1];
+    size = i + 1;
+  }
+  /** Only for the texts of errors. */
+  private OSelement element(int i) { return new OSelement(node(i), op(i)); }
+
   public final void newStack() {
     /***********************************************************************
     * Adds an empty stack to the top of the OperatorStack.                 *
     ***********************************************************************/
-    CurrentTop = spare.size() == 0 ? new Vector<OSelement>( 20 ) : spare.remove( spare.size() - 1 );
-    StackOfStack.addElement( CurrentTop );
+    if (depth == starts.length) starts = Arrays.copyOf(starts, 2 * depth);
+    starts[depth++] = from;
+    from += size;
+    size = 0;
   }
 
-// could be optimized to reuse memory
   public final void popStack() {
     /***********************************************************************
     * Removes the element at the top of the operator stack.                *
     ***********************************************************************/
-    Vector<OSelement> old = StackOfStack.elementAt( StackOfStack.size()-1 );
-    old.removeAllElements();
-    spare.addElement( old );
-    StackOfStack.removeElementAt( StackOfStack.size()-1 );
-    if (StackOfStack.size() > 0 )
-      CurrentTop = StackOfStack.elementAt( StackOfStack.size() - 1 );
-    else
-      CurrentTop = null;
+    // The one below ends where this one begins.
+    int below = starts[--depth];
+    size = from - below;
+    from = below;
   }
 
 //
   public final boolean empty() {
-    return CurrentTop.size()==0; // CurrentTop 
+    return size == 0;
   }
 
   public final int size() {
-    return CurrentTop.size();
+    return size;
   }
 
 /*
@@ -93,11 +103,10 @@ What do left and right mean?????? What does shift mean????????
     * OperatorStack is empty, or OSElement at the top of the stack at the  *
     * top of OperatorStack is that of a prefix or infix operator.          *
     ***********************************************************************/
-    if (CurrentTop == null) return true; // empty or holding nothing - lookahead compliant
-    if (CurrentTop.size() == 0)
+    if (size == 0) // empty or holding nothing - lookahead compliant
       return true;
     else {
-      Operator op  = CurrentTop.elementAt(CurrentTop.size() - 1).getOperator();
+      Operator op  = op(size - 1);
       if (op != null)
         return op.isPrefix() || op.isInfix();
       else
@@ -124,14 +133,13 @@ What do left and right mean?????? What does shift mean????????
     *                      <<leftOp, opNode, rightOp>>                     *
     ***********************************************************************/
 // System.err.println("infix reduction on " + op.toString() );
-    int n = CurrentTop.size()-1;
+    int n = size-1;
 //    SyntaxTreeNode localTN = new InfixExprNode();
     if (n>=3) {
-      SyntaxTreeNode opNode  = CurrentTop.elementAt(n-2).getNode();
-      SyntaxTreeNode leftOp  = CurrentTop.elementAt(n-3).getNode();
-      SyntaxTreeNode rightOp = CurrentTop.elementAt(n-1).getNode();
-      CurrentTop.removeElementAt(n-1);
-      CurrentTop.removeElementAt(n-2);
+      SyntaxTreeNode opNode  = node(n-2);
+      SyntaxTreeNode leftOp  = node(n-3);
+      SyntaxTreeNode rightOp = node(n-1);
+      remove(n-2);
       SyntaxTreeNode lSTN;
 
       if (op.isNfix() && leftOp.isKind( N_Times ) ) {
@@ -146,7 +154,7 @@ What do left and right mean?????? What does shift mean????????
       } else { // inFix
         lSTN = new SyntaxTreeNode(N_InfixExpr, leftOp , opNode, rightOp );
       }
-      CurrentTop.setElementAt(new OSelement(lSTN), n-3);
+      set(n-3, lSTN);
     }
   }
 
@@ -162,7 +170,7 @@ What do left and right mean?????? What does shift mean????????
     ***********************************************************************/
 // Log.log(evalStackLog, "--- reduce prefix");
 // System.out.print("prefix reduction ");
-    int n = CurrentTop.size()-1;
+    int n = size-1;
 //    SyntaxTreeNode localTN = new PrefixExprNode();
     if (n>=2) {
 // System.out.println( op.getIdentifier() );
@@ -171,12 +179,12 @@ What do left and right mean?????? What does shift mean????????
 //      else
 //        ((GenOpNode)opNode).register( op.getIdentifier(), STable);
         SyntaxTreeNode lSTN = new SyntaxTreeNode(N_PrefixExpr,
-          CurrentTop.elementAt(n-2).getNode(),
-          CurrentTop.elementAt(n-1).getNode());
+          node(n-2),
+          node(n-1));
 //      localTN.addChild( (CurrentTop.elementAt( n-2)).getNode() ) ;
 //      localTN.addChild( (CurrentTop.elementAt( n-1)).getNode() ) ;
-      CurrentTop.removeElementAt(n-1);
-      CurrentTop.setElementAt(new OSelement(lSTN) , n-2);
+      remove(n-1);
+      set(n-2, lSTN);
     }
   }
 
@@ -196,26 +204,26 @@ What do left and right mean?????? What does shift mean????????
     ***********************************************************************/
 // Log.log(evalStackLog, "--- reduce postfix");
 // System.out.println("postfix reduction");
-    int n = CurrentTop.size()-1;
+    int n = size-1;
     SyntaxTreeNode lSTN;
 //    SyntaxTreeNode localTN = new PostfixExprNode();
     if (n>=2) {
-      Operator op = CurrentTop.elementAt(n-1).getOperator();
-      SyntaxTreeNode opNode = CurrentTop.elementAt(n-1).getNode();
+      Operator op = op(n-1);
+      SyntaxTreeNode opNode = node(n-1);
       if (op != fcnOp ) {
 //      ((GenOpNode)opNode).register( op.getIdentifier(), STable);
         lSTN = new SyntaxTreeNode(N_PostfixExpr,
-          CurrentTop.elementAt(n-2).getNode(),
+          node(n-2),
           opNode);
 //      localTN.addChild( (CurrentTop.elementAt( n-2)).getNode() ) ;
 //      localTN.addChild( opNode ) ;
       } else {
 // System.out.println("postfix reduction : FcnOp");
-        SyntaxTreeNode eSTN = CurrentTop.elementAt(n-2).getNode();
+        SyntaxTreeNode eSTN = node(n-2);
         lSTN = new SyntaxTreeNode( eSTN.getFN(), N_FcnAppl, eSTN, (SyntaxTreeNode[]) (opNode.heirs()) );
       }
-      CurrentTop.removeElementAt(n-1);
-      CurrentTop.setElementAt(new OSelement(lSTN) , n-2);
+      remove(n-1);
+      set(n-2, lSTN);
     }
   }
 
@@ -229,32 +237,29 @@ What do left and right mean?????? What does shift mean????????
       *********************************************************************/
     Operator oR, oL;    // left and right operator
     Operator LastOp = null; // used to remember what we last reduced
-    OSelement tm0, tm1, tm2;
     int a1, a2;
 
     do { // until (n != CurrentTop.size()-1);
-      n = CurrentTop.size()-1; 
+      n = size-1; 
          // note !!! n is used as index, not size. XXX lousy identifier.
-      tm0 = CurrentTop.elementAt( n );
+      oR = op( n );
 
-      if ( ! tm0.isOperator() ) break; /* break = return here */
-      oR = tm0.getOperator();
+      if ( oR == null ) break; /* break = return here */
 // System.out.println("tm0 est " + oR.toString() + printStack() );
       if ( oR.isPostfix() ) {
         if ( n == 0 ) {
           throw new ParseException("\n  Encountered postfix op " + 
                                    oR.getIdentifier() + " in block " + 
-                                   tm0.getNode().getLocation().toString() + 
+                                   element( n ).getNode().getLocation().toString() + 
                                    " on empty stack");
         } else {
-          tm1 = CurrentTop.elementAt( n-1 );
-          if ( tm1.isOperator()) {
-            oL = tm1.getOperator();
+          if ( isOp( n-1 )) {
+            oL = op( n-1 );
 // System.out.println("tm1 est " + oL.toString() );
             if ( oL.isInfix() || oL.isPrefix() ) {
               throw new ParseException("\n  Encountered postfix op " + 
                                        oR.getIdentifier() + " in block " + 
-                                       tm0.getNode().getLocation().toString() + 
+                                       element( n ).getNode().getLocation().toString() + 
                                        " following prefix or infix op " + 
                                        oL.getIdentifier() + ".");
             } else { // isPostfixOp - must reduce.
@@ -262,25 +267,24 @@ What do left and right mean?????? What does shift mean????????
             }
           } else { // tm1 is Expression - what's below ?
             if ( n > 1 ) {
-              tm2 = CurrentTop.elementAt( n-2 );
-              if ( tm2.isOperator() ) { 
-                oL = tm2.getOperator();
+              if ( isOp( n-2 ) ) { 
+                oL = op( n-2 );
                 if ( Operator.succ( oL, oR ) ) { // prefix or infix ?
                    if ( oL.isInfix() ) reduceInfix( oL ); else reducePrefix();
                 } else if ( ! Operator.prec( oL, oR ) ) {
                   throw new ParseException(
                            "Precedence conflict between ops " + 
                            oL.getIdentifier() + " in block " + 
-                           tm0.getNode().getLocation().toString() + " and " 
+                           element( n ).getNode().getLocation().toString() + " and " 
                            + oR.getIdentifier() + ".");
 		} else
 		  break;
               } else {
                 throw new ParseException(
                   "Expression at location " + 
-                  tm2.getNode().getLocation().toString() +
+                  element( n-2 ).getNode().getLocation().toString() +
                   " and expression at location " + 
-                  tm1.getNode().getLocation().toString() +
+                  element( n-1 ).getNode().getLocation().toString() +
                   " follow each other without any intervening operator.");
               }
             } else
@@ -290,13 +294,12 @@ What do left and right mean?????? What does shift mean????????
       } else if ( oR.isPrefix() ) {
         if ( n == 0 ) break; // can't do anything yet
         else {
-          tm1 = CurrentTop.elementAt( n-1 );
-          if ( tm1.isOperator()) { // prefix, or infix
-            oL = tm1.getOperator();
+          if ( isOp( n-1 )) { // prefix, or infix
+            oL = op( n-1 );
             if ( oL.isPostfix() ) {
               throw new ParseException(
                       "\n  Encountered prefix op " + oR.getIdentifier() + 
-                      " in block " + tm0.getNode().getLocation().toString() + 
+                      " in block " + element( n ).getNode().getLocation().toString() + 
                       " following postfix op " + oL.getIdentifier() + ".");
             } else // nothing to do
               break;
@@ -304,7 +307,7 @@ What do left and right mean?????? What does shift mean????????
             throw new ParseException(
                           "\n  Encountered prefix op " + oR.getIdentifier() + 
                           " in block " + 
-                          tm0.getNode().getLocation().toString() + 
+                          element( n ).getNode().getLocation().toString() + 
                           " following an expression.");
           }
         }
@@ -315,15 +318,14 @@ What do left and right mean?????? What does shift mean????????
               throw new ParseException(
                           "\n  Encountered infix op " + oR.getIdentifier() + 
                           " in block " + 
-                          tm0.getNode().getLocation().toString() + 
+                          element( n ).getNode().getLocation().toString() + 
                           " on empty stack.");
             else
               break;
         } else {
 // System.out.println("infix case: " + oR.getIdentifier());
-          tm1 = CurrentTop.elementAt( n-1 );
-          if ( tm1.isOperator()) {
-            oL = tm1.getOperator();
+          if ( isOp( n-1 )) {
+            oL = op( n-1 );
             if ( oL.isInfix() || oL.isPrefix() ) { 
                     // new case for mixfix XXX this is not exhaustive.
               Operator mixR  = Operators.getMixfix( oR );
@@ -331,14 +333,14 @@ What do left and right mean?????? What does shift mean????????
                 if (oR == Operator.VoidOperator() )
                   throw new ParseException(
                          "\n  Missing expression in block " + 
-                         tm1.getNode().getLocation().toString() + 
+                         element( n-1 ).getNode().getLocation().toString() + 
                          " following prefix or infix op " + 
                          oL.getIdentifier() + ".");
                 else
                   throw new ParseException(
                               "\n  Encountered infix op " + 
                               oR.getIdentifier() + " in block " + 
-                              tm1.getNode().getLocation().toString() + 
+                              element( n-1 ).getNode().getLocation().toString() + 
                               " following prefix or infix op " + 
                               oL.getIdentifier() + ".");
               } else if (   Operator.succ( oL, mixR ) 
@@ -347,7 +349,7 @@ What do left and right mean?????? What does shift mean????????
                 throw new ParseException(
                             "\n  Precedence conflict between ops " + 
                             oL.getIdentifier() + " in block " + 
-                            tm1.getNode().getLocation().toString() + 
+                            element( n-1 ).getNode().getLocation().toString() + 
                             " and " + mixR.getIdentifier() + ".");
               } // else, skip
             } else // no choice
@@ -356,14 +358,13 @@ What do left and right mean?????? What does shift mean????????
 // System.out.println("tm1 is expression");
             if ( n > 1 ) {
 // System.out.println("deep stack");
-              tm2 = CurrentTop.elementAt( n-2 );
-              if ( tm2.isOperator() ) {
-                oL = tm2.getOperator();
+              if ( isOp( n-2 ) ) {
+                oL = op( n-2 );
 // System.out.println("tm2 is operator: " + oL.getIdentifier());
                 Operator mixL = Operators.getMixfix( oL );
                 if (  mixL != null && ((n==2) 
                     || 
-                     CurrentTop.elementAt(n-3).isOperator())) {
+                     isOp( n-3 ))) {
 // System.out.println("identified prefix");
                   oL = mixL;
                 } 
@@ -375,8 +376,8 @@ What do left and right mean?????? What does shift mean????????
                    if      ( oL.isInfix() ) reduceInfix(oL);
                    else if ( oL.isPrefix() ) reducePrefix();
                    else {
-                     if (   (tm2.getNode().getLocation().beginLine() < 
-                                tm1.getNode().getLocation().beginLine() )
+                     if (   (element( n-2 ).getNode().getLocation().beginLine() < 
+                                element( n-1 ).getNode().getLocation().beginLine() )
                          && (oR.getIdentifier() == 
                                UniqueString.uniqueStringOf("=") )) {
 // System.out.println("Case 1");
@@ -384,20 +385,20 @@ What do left and right mean?????? What does shift mean????????
                               "\n  *** Hint *** You may have mistyped ==" + 
                               "\n  Illegal combination of operators " + 
                               oL.getIdentifier() + " in block " + 
-                              tm2.getNode().getLocation().toString() + 
+                              element( n-2 ).getNode().getLocation().toString() + 
                               " and " + oR.getIdentifier() + ".");
 		     } else if (oR == Operator.VoidOperator() ) {
 // System.out.println("Case 2");
 	               throw new ParseException(
                                "\n Error following expression at  " + 
-                               tm2.getNode().getLocation().toString() + 
+                               element( n-2 ).getNode().getLocation().toString() + 
                                ", missing operator or separator.");
 		     } else {
 // System.out.println("Case 3");
                        throw new ParseException(
                               "\n  Illegal combination of operators " + 
                               oL.getIdentifier() + " in block " + 
-                              tm2.getNode().getLocation().toString() + 
+                              element( n-2 ).getNode().getLocation().toString() + 
                               " and " + oR.getIdentifier() + ".");
 		     }
                   }
@@ -407,7 +408,7 @@ What do left and right mean?????? What does shift mean????????
                     throw new ParseException(
                             "\n  Precedence conflict between ops " + 
                             oL.getIdentifier() + " in block " + 
-                            tm2.getNode().getLocation().toString() + 
+                            element( n-2 ).getNode().getLocation().toString() + 
                             " and " + oR.getIdentifier() + ".");
                 } else {
 // System.out.println("Case not handled");
@@ -416,9 +417,9 @@ What do left and right mean?????? What does shift mean????????
               } else {
                 throw new ParseException(
                         "Expression at location " + 
-                        tm2.getNode().getLocation().toString() +
+                        element( n-2 ).getNode().getLocation().toString() +
                         " and expression at location " + 
-                        tm1.getNode().getLocation().toString() +
+                        element( n-1 ).getNode().getLocation().toString() +
                         " follow each other without any " + 
                         "intervening operator.");
               }
@@ -429,7 +430,7 @@ What do left and right mean?????? What does shift mean????????
           }
         }
       }
-    } while (n != CurrentTop.size()-1);
+    } while (n != size-1);
 // System.out.println("exit at size: " + (CurrentTop.size()-1));
   }
 
@@ -439,28 +440,27 @@ What do left and right mean?????? What does shift mean????????
     pushOnStack( null, Operator.VoidOperator() );
     reduceStack();
     if ( isWellReduced() )
-      return CurrentTop.elementAt(0).getNode();
+      return node( 0 );
     else {
       StringBuffer msg = new StringBuffer("Couldn't properly parse expression");
       int l[];
       do {
 //(CurrentTop.elementAt(n)).getNode().printTree(new java.io.PrintWriter(System.out));  n++;
         msg.append("-- incomplete expression at ");
-        msg.append(CurrentTop.elementAt(n).getNode().getLocation().toString() ) ;
+        msg.append(element( n ).getNode().getLocation().toString() ) ;
         msg.append(".\n");
         n++;
-      } while (n < CurrentTop.size()-1);
+      } while (n < size-1);
       PErrors.push( new ParseError( msg.toString(), "-- --" ));
       return null;
     }
   }
 
   public boolean isWellReduced () {
-     return CurrentTop.size() == 2;
+     return size == 2;
   }
 
   final public void pushOnStack( SyntaxTreeNode n, Operator o ) {
-    /* XXX could be optimized to reuse OSelements */
     /***********************************************************************
     * Apparently, the operator argument o is null if this is not an        *
     * in/pre/postfix operator.                                             *
@@ -471,62 +471,42 @@ What do left and right mean?????? What does shift mean????????
 // if ( o != null )
 // System.out.print(" " + o.toString() );
 // System.out.println();
-    CurrentTop.addElement( new OSelement( n, o) );
+    push( n, o );
 //    System.out.println(printStack());
   }
 
   public SyntaxTreeNode bottomOfStack() {
-    return CurrentTop.elementAt(0).getNode();
+    return node( 0 );
   }
 
   public final void reduceRecord( SyntaxTreeNode middle, SyntaxTreeNode right ) throws ParseException {
     int index;
-    OSelement oselt;
-    int a1, a2;
 
-    index = CurrentTop.size()-1;
+    index = size-1;
     if (index < 0)
       throw new ParseException("\n    ``.'' has no left hand side at " + middle.getLocation().toString() + "." );
-    oselt = CurrentTop.elementAt( index );
 
-    if ( oselt.isOperator() ) {
-      OSelement ospelt = CurrentTop.elementAt( index - 1 );
-      if ( oselt.getOperator().isPostfix() && !ospelt.isOperator() ) {
-        CurrentTop.addElement( null ); // humour reducePostfix
+    if ( isOp( index ) ) {
+      boolean ospelt = isOp( index - 1 );
+      if ( op( index ).isPostfix() && !ospelt ) {
+        push( null, null ); // humour reducePostfix
         reducePostfix();
-        index = CurrentTop.size()-1;             // fix humoring
-        CurrentTop.removeElementAt(index);
-        index--;
-        oselt = CurrentTop.elementAt( index );
+        size--;             // fix humoring
+        index = size-1;
       } else
-        throw new ParseException("\n    ``.'' follows operator " + oselt.getNode().getLocation().toString() + "." );
+        throw new ParseException("\n    ``.'' follows operator " + element( index ).getNode().getLocation().toString() + "." );
     } 
-    SyntaxTreeNode left = CurrentTop.elementAt(index).getNode();
-    SyntaxTreeNode rcd = new SyntaxTreeNode(N_RecordComponent, left, middle, right);
-    CurrentTop.setElementAt(new OSelement(rcd) , index);
+    SyntaxTreeNode left = node( index );
+    set( index, new SyntaxTreeNode(N_RecordComponent, left, middle, right) );
 }
-
-// simple utility
-
-  final private String printStack() {
-    String str = new String( "stack dump, " + StackOfStack.size() + " levels, " + CurrentTop.size() + " in top one: ");
-     for (int i = 0; i< CurrentTop.size(); i++ ) {
-       SyntaxTreeNode tn = CurrentTop.elementAt(i).getNode();
-       if (tn != null)
-         str = str.concat(tn.getImage() + " " );
-     }
-   return str;     
-  }
 
   final public OSelement topOfStack() {
     /***********************************************************************
     * Returns the top element of the top stack, or null if that stack is   *
     * empty.                                                               *
     ***********************************************************************/
-    if (CurrentTop == null) {return null;} ;
-    int n = CurrentTop.size() ;
-    if (n == 0) {return null;} ;
-    return CurrentTop.elementAt(n-1) ;
+    if (size == 0) {return null;} ;
+    return new OSelement( node( size - 1 ), op( size - 1 ) ) ;
    }
 
   final public void popCurrentTop() {
@@ -534,6 +514,7 @@ What do left and right mean?????? What does shift mean????????
     * Removes the element currently at the top of the CurrentTop stack.    *
     * Must not be called unless CurrentTop has at least one element.       *
     ***********************************************************************/
-    CurrentTop.removeElementAt(CurrentTop.size() - 1) ;
+    at( size - 1 ) ;
+    size-- ;
    }
 }

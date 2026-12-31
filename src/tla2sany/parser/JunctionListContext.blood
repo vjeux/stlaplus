@@ -16,6 +16,8 @@ pub const JunctionListContext.null: JunctionListContext = JunctionListContext { 
 @inline(always) pub fn JunctionListContext.cast(o: u32, vm: VM) -> JunctionListContext fails { Ex } { if o != 0 && !JunctionListContext.is(o, vm) { fail badCast(o, C_JunctionListContext, vm) }; JunctionListContext { r: o } }
 @inline(always) pub fn JunctionListContext.stack_(this: JunctionListContext, vm: VM) -> Deque { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Deque { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn JunctionListContext.stack_set(this: JunctionListContext, v: Deque, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
+@inline(always) @overflow(wrap) pub fn JunctionListContext.column_(this: JunctionListContext, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; (m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn JunctionListContext.column_set(this: JunctionListContext, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 2].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 3].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
 
 // Conjunction lists, which use the /\ or ∧ bullet symbols.
 // Disjunction lists, which use the \/ or ∨ bullet symbols.
@@ -55,14 +57,16 @@ pub const JunctionListContext.null: JunctionListContext = JunctionListContext { 
 // @param type The junction list type.
 // @param column The junction list alignment column.
 // A stack tracking the nested junction list context.
+// sTLA+: the column of the list that is parsed now, or less than any column if there is none. The parser asks for it several times for each token.
 /// Creates an empty {@link JunctionListContext}.
 @inline(always) pub fn JunctionListContext.init(this: JunctionListContext, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     this.stack_set(Deque { r: ArrayDeque.new(vm, mut th)?.r }, vm)
+    this.column_set(Long.MIN_VALUE, vm)
     return ()
 }
 pub fn JunctionListContext.new(vm: VM, mut th: Th) -> JunctionListContext needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    let this = JunctionListContext { r: alloc(C_JunctionListContext, 2, vm, mut th)? }.keep(sf, 0, vm)
+    let this = JunctionListContext { r: alloc(C_JunctionListContext, 4, vm, mut th)? }.keep(sf, 0, vm)
     this.init(vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -115,6 +119,7 @@ pub fn JunctionListContext.asJunctionListType(kind: i32, vm: VM, mut th: Th) -> 
 pub fn JunctionListContext.startNewJunctionList(this: JunctionListContext, column: i32, kind: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
     { let t1: Deque = this.stack_(vm); let t2: Object = Object { r: JunctionListContext_JunctionListInfo.new(this, JunctionListContext.asJunctionListType(kind, vm, mut th)?, column, vm, mut th)?.r }.keep(sf, 0, vm); Deque.push_v(t1.nn(0xf24e925)?, t2, vm, mut th)? }
+    this.column_set(column.to_i64(), vm)
     th.sp = sf; return ()
 }
 
@@ -122,8 +127,9 @@ pub fn JunctionListContext.startNewJunctionList(this: JunctionListContext, colum
 /// current junction list.
 ///
 /// @throws {@link NoSuchElementException} if not inside a junction list.
-@inline(always) pub fn JunctionListContext.terminateCurrentJunctionList(this: JunctionListContext, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+pub fn JunctionListContext.terminateCurrentJunctionList(this: JunctionListContext, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let _ = Deque.pop_v(this.stack_(vm).nn(0x4588426)?, vm, mut th)?
+    this.column_set(if (Collection.isEmpty_v(Collection { r: this.stack_(vm).r }.nn(0xdebeb53)?, vm, mut th)?) { Long.MIN_VALUE } else { JunctionListContext_JunctionListInfo.cast(Deque.peekFirst_v(this.stack_(vm).nn(0xb2b328a)?, vm, mut th)?.r, vm)?.nn(0x5415a4b)?.Column_(vm).to_i64() }, vm)
     return ()
 }
 
@@ -150,9 +156,8 @@ pub fn JunctionListContext.isNewBullet(this: JunctionListContext, column: i32, k
 ///
 /// @param column The start column of some token.
 /// @return True if strictly greater than current junction list alignment.
-@inline(always) pub fn JunctionListContext.isAboveCurrent(this: JunctionListContext, column: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let headOrNull: JunctionListContext_JunctionListInfo = JunctionListContext_JunctionListInfo.cast(Deque.peekFirst_v(this.stack_(vm).nn(0xb2b328a)?, vm, mut th)?.r, vm)?
-    return (headOrNull.r == 0) || (headOrNull.Column_(vm) < column)
+@inline(always) pub fn JunctionListContext.isAboveCurrent(this: JunctionListContext, column: i32, vm: VM) -> bool {
+    return this.column_(vm) < column.to_i64()
 }
 
 // Enumeration of junction list types.

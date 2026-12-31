@@ -22,7 +22,7 @@ final class Stirs implements ToolGlobals {
    */
   private boolean blank;
   /** Whether something in a definition can be noticed if it is worked out once more: it prints, draws by chance, counts, or nobody here knows what it does. */
-  private boolean loud; /** Whether there is an ENABLED, a WF or an SF anywhere. Only there an argument is asked for in another way than at its call, and so worked out once more. Without them nobody can notice that it was a value from the beginning. */ private boolean enables; /** Whether something in here can be noticed at all, see `loud`. */ boolean heard; /** Whether there is a TLCEval: that keeps the value of a constant expression where there is no name around it, and works it out again where there is one. */ boolean keeps; /** Whether TLC works out this definition at all, or has an operator in Java, a value or another definition in its place. */ private boolean used; private static boolean last; static boolean loud() { return last; }
+  private boolean loud; /** Whether there is an ENABLED, a WF or an SF anywhere. Only there an argument is asked for in another way than at its call, and so worked out once more. Without them nobody can notice that it was a value from the beginning. */ private boolean enables; /** Whether something in here can be noticed at all, see `loud`. */ boolean heard; /** Whether there is a TLCEval: that keeps the value of a constant expression where there is no name around it, and works it out again where there is one. */ boolean keeps; /** Whether TLC works out this definition at all, or has an operator in Java, a value or another definition in its place. See `stands`, too. */ private boolean used; private static boolean last; static boolean loud() { return last; }
   /**
    * What an instance puts in place of a constant operator can ask for its argument in another state, and the text of the instance's module doesn't say so. The parser refuses that where it can see it, but it can't if the instance gets the operator as an argument itself: `K(F(_)) == INSTANCE M WITH Op <- F`, and then `K(Later)!D(n)`. And it doesn't know what the configuration
    * puts in place of an operator. So if an instance has an operator in place of a constant (`passed`), and not all operators that are handed on are `tame`, each definition that calls such a constant counts as one that asks for something in another state: `callers`, `calling` of them.
@@ -30,6 +30,10 @@ final class Stirs implements ToolGlobals {
   private boolean passed; private int[] callers = new int[16]; private int calling;
   private void calls() { if (now == 0 || calling > 0 && callers[calling - 1] == now) return; if (calling == callers.length) callers = Arrays.copyOf(callers, 2 * calling); callers[calling++] = now; }
   private void passes(final Subst x) { passed |= x.getExpr() instanceof OpArgNode; }
+  /**
+   * Which definitions stand for another name, because the configuration says so: with `C <- Op`, TLC works the body of `Op` out each time that somebody asks for `C`, although `Op` has a value of its own. So what can be noticed in there counts. `heeded`: which bodies have been looked at as ones that are worked out.
+   */
+  private boolean[] stands, heeded;
   /** The definitions, and which of them ask for something in another state; the modules that they are from. */
   private List<SymbolNode> defs = new ArrayList<>(); private boolean[] stirs; private ModuleNode[] from;
   /**
@@ -37,11 +41,13 @@ final class Stirs implements ToolGlobals {
    * But if none of the operators that are handed on anywhere in the specification does that (`tame`), then a definition that gets one is like all others. `handed`: the numbers of these operators. A LAMBDA, and an operator of a LET, have a number of their own then, and are looked at like the definitions of the modules: so a LAMBDA in an action only counts with what stands in it.
    */
   private boolean[] hands; private int[] handed = new int[16]; private int handing; boolean tame = true;
+  /** These definitions, `standing` of them. */ private int[] stand = new int[16]; private int standing;
+  private void stands(final int i) { if (stands[i]) return; stands[i] = true; if (standing == stand.length) stand = Arrays.copyOf(stand, 2 * standing); stand[standing++] = i; }
   private void handed(final int i) { if (handing > 0 && handed[handing - 1] == i) return; if (handing == handed.length) handed = Arrays.copyOf(handed, 2 * handing); handed[handing++] = i; }
   /** The number of a definition; from now on it has one. */
   private int number(final SymbolNode d) {
     if (d.number == 0 || d.number > defs.size() || defs.get(d.number - 1) != d) { defs.add(d); d.number = defs.size(); } final int n = d.number;
-    if (users != null && n >= users.length) { final int k = 2 * n; users = Arrays.copyOf(users, k); count = Arrays.copyOf(count, k); stirs = Arrays.copyOf(stirs, k); hands = Arrays.copyOf(hands, k); } return n;
+    if (users != null && n >= users.length) { final int k = 2 * n; users = Arrays.copyOf(users, k); count = Arrays.copyOf(count, k); stirs = Arrays.copyOf(stirs, k); hands = Arrays.copyOf(hands, k); stands = Arrays.copyOf(stands, k); heeded = Arrays.copyOf(heeded, k); } return n;
   }
   /** Each LET, and the number of the definition that it stands in. A definition and its instances have the same LET, so one can be there several times. */
   private LetInNode[] lets = new LetInNode[64]; private int[] where = new int[64]; private int many; /** The same number for what is looked at now; 0 if it doesn't count, because it only is looked at for its name. */ private int place;
@@ -60,10 +66,11 @@ final class Stirs implements ToolGlobals {
   }
   private boolean mark(final ModuleNode[] all) {
     final List<SymbolNode> l = defs; for (ModuleNode m : all) for (SymbolNode[] of : new SymbolNode[][] {m.getOpDefs(), m.getThmOrAssDefs()}) for (SymbolNode d : of) if (Tool.text(d) != null) number(d);
-    final int n = l.size() + 1; users = new int[n][]; count = new int[n]; stirs = new boolean[n]; hands = new boolean[n];
+    final int n = l.size() + 1; users = new int[n][]; count = new int[n]; stirs = new boolean[n]; hands = new boolean[n]; stands = new boolean[n]; heeded = new boolean[n];
     try {
       now = place = 0; used = true; for (ModuleNode m : all) for (AssumeNode a : m.getAssumptions()) look(a.getAssume(), 0);
-      for (int i = 1; i <= l.size(); i++) { final SymbolNode d = l.get(i - 1); now = place = i; bad = false; used = tool.lookup(d, Context.Empty, false) == d; if (!inner.isEmpty()) inner.clear(); look(Tool.text(d), 0); stirs[i] = bad; } // the list gets longer on the way
+      for (int i = 1; i <= l.size(); i++) { final SymbolNode d = l.get(i - 1); now = place = i; bad = false; heeded[i] = used = tool.lookup(d, Context.Empty, false) == d; if (!inner.isEmpty()) inner.clear(); look(Tool.text(d), 0); stirs[i] = bad; } // the list gets longer on the way
+      now = place = 0; used = true; for (int k = 0; k < standing; k++) { final int i = stand[k]; if (heeded[i]) continue; heeded[i] = true; if (!inner.isEmpty()) inner.clear(); look(Tool.text(l.get(i - 1)), 0); } // this list, too
     } catch (StackOverflowError e) { for (SymbolNode d : l) { d.still = false; d.number = 0; } return false; }
     spread(); for (int k = 0; k < handing; k++) tame &= !stirs[handed[k]];
     if (passed && !tame && calling > 0) { for (int k = 0; k < calling; k++) stirs[callers[k]] = true; spread(); }
@@ -83,7 +90,7 @@ final class Stirs implements ToolGlobals {
   private void name(SymbolNode n) {
     if (n.getKind() == ASTConstants.FormalParamKind) { if (n.getArity() > 0) hands[now] = true; return; } if (n.getKind() == ASTConstants.VariableDeclKind) return; if (n instanceof OpDeclNode && n.getArity() > 0) calls(); Object v = tool.lookup(n, Context.Empty, false); loud |= used && v instanceof OpValue && !QuietTool.pure(v) && !QuietTool.writes(v); keeps |= QuietTool.evaluates(v);
     if (v instanceof OpDefNode) {
-      OpDefNode d = (OpDefNode) v; int k = BuiltInOPs.getOpCode(d.getName()); if (k != 0) op(k); else if (d.number != 0) used(d.number);
+      OpDefNode d = (OpDefNode) v; int k = BuiltInOPs.getOpCode(d.getName()); if (k != 0) op(k); else if (d.number != 0) { used(d.number); if (used && d != n) stands(d.number); }
       // An operator or a name of a LET: no definition of a module, so what it comes to belongs to the one that it stands in.
       else if (inner.add(d)) { if (d.getBody() == null) bad = true; else named(d.getBody()); }
     }

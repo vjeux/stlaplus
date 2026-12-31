@@ -724,7 +724,9 @@ Operator lastOp;
     }
   }
 
-  private final UniqueString reduceString( String s ) {
+  private final UniqueString reduceString( UniqueString whole ) {
+    final String s = whole.toString();
+    if (s.indexOf('\\') < 0) return whole; // sTLA+
     int l = s.length();
     StringBuffer copy = new StringBuffer( l );
     int i = 0;
@@ -2990,7 +2992,7 @@ expecting = "Expression or Op. Symbol";
   final public SyntaxTreeNode PrefixOp() throws ParseException {
   Token t;
     t = PrefixOpToken();
-    lastOp = Operators.getOperator( UniqueString.uniqueStringOf(t.image) ); // YYY to revise
+    lastOp = Operators.getOperator( t.unique() ); // YYY to revise
     {if (true) return new SyntaxTreeNode(mn, N_PrefixOp, t) ;}
     throw new Error("Missing return statement in function");
   }
@@ -2998,7 +3000,7 @@ expecting = "Expression or Op. Symbol";
   final public SyntaxTreeNode NonExpPrefixOp() throws ParseException {
   Token t;
     t = NEPrefixOpToken();
-    lastOp = Operators.getOperator( UniqueString.uniqueStringOf(t.image) ); // YYY to revise
+    lastOp = Operators.getOperator( t.unique() ); // YYY to revise
     {if (true) return new SyntaxTreeNode(mn, N_NonExpPrefixOp, t) ;}
     throw new Error("Missing return statement in function");
   }
@@ -3007,7 +3009,7 @@ expecting = "Expression or Op. Symbol";
   Token t;
 bpa("Infix Op") ;
     t = InfixOpToken();
-    lastOp = Operators.getOperator( UniqueString.uniqueStringOf(t.image) ); // YYY to revise
+    lastOp = Operators.getOperator( t.unique() ); // YYY to revise
 epa();
     {if (true) return new SyntaxTreeNode( mn, N_InfixOp, t) ;}
     throw new Error("Missing return statement in function");
@@ -3016,7 +3018,7 @@ epa();
   final public SyntaxTreeNode PostfixOp() throws ParseException {
   Token t;
     t = PostfixOpToken();
-    lastOp = Operators.getOperator( UniqueString.uniqueStringOf(t.image) ); // YYY to revise
+    lastOp = Operators.getOperator( t.unique() ); // YYY to revise
     {if (true) return new SyntaxTreeNode(mn, N_PostfixOp, t) ;}
     throw new Error("Missing return statement in function");
   }
@@ -4363,7 +4365,7 @@ expecting = "==";
   bpa("String");
     t = jj_consume_token(STRING_LITERAL);
     tn = new SyntaxTreeNode( mn, N_String, t);
-    tn.image = reduceString( tn.image.toString() );
+    tn.image = reduceString( tn.image );
     epa();
     {if (true) return tn;}
     throw new Error("Missing return statement in function");

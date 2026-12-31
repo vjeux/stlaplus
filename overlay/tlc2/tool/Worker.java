@@ -714,6 +714,8 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	}
 	/** How many states were generated so far, the initial ones too. */
 	public final long generated() { return this.tlc.getStatesGenerated(); }
+	/** Whether all workers are there. While they are made, one after the other, nobody can ask how many states there are. */
+	public final boolean ready() { for (final IWorker w : this.tlc.workers) { if (w == null) { return false; } } return true; }
 	/** How many next states all workers have found. */
 	public final long all() { long n = 0L; for (final IWorker w : this.tlc.workers) { n += ((Worker) w).getStatesGenerated(); } return n; }
 	/** For how many states they have counted the new ones among the next states, and how many these are; -1 if some had too many for that. And the highest level of a new state. */
