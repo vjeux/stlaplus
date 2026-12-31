@@ -37,6 +37,8 @@ public class Release {
       s = s.replace(dir, "DIR").replaceAll("^Parsing file .*?([^\\\\/ ]+\\.tla).*", "Parsing file $1").replaceAll("^(Loading .* operator override from )file:.*/([^/ ]+\\.class)", "$1$2").replaceAll("20\\d\\d-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d", "TIME").replaceAll("\\d\\d-\\d\\d-\\d\\d-\\d\\d-\\d\\d-\\d\\d(\\.\\d+)?", "STAMP").replaceAll("[\\d,]+(\\.\\d+)?\\s*(ms|s/min|ds/min)", "N $2").replaceAll("_TTrace_\\d+", "_TTrace_N").replaceAll("__DebuggerExpr__\\d+", "__DebuggerExpr__N");
       l.add(s);
     }
+    // Java lists the methods of a class in any order, and TLC says a line for each that stands for an operator: lines of that kind that follow each other are sorted.
+    for (int i = 0; i < l.size(); ) { int j = i; while (j < l.size() && l.get(j).matches("Loading .* operator override from .*")) j++; Collections.sort(l.subList(i, j)); i = Math.max(j, i + 1); }
     return l;
   }
 

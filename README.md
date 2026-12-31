@@ -145,7 +145,7 @@ blood build --lto=thin --pgo use=stla.profdata -o stla
 
 A program that shall run on another machine with an older system needs `BLOOD_NO_RELR=1` in front of that.
 
-`stla.profdata` says how often each part of the program runs, so that Clang can arrange the code for it. It changes nothing but the speed. It comes from 10,740 runs for the versions up to 1.20.0, and 1,716 for this one, which count three times as much: the found cases in `tests/spec/found`, models of public projects, random ones, and models made from TypeScript. An older Clang can't read the file; then leave `--pgo use=stla.profdata` out. Clang warns that many functions have no profile: those are the ones that none of the runs needed.
+`stla.profdata` says how often each part of the program runs, so that Clang can arrange the code for it. It changes nothing but the speed. It comes from 10,740 runs for the versions up to 1.20.0, and 1,723 for this one, which count three times as much: the found cases in `tests/spec/found`, models of public projects, random ones, and models made from TypeScript. An older Clang can't read the file; then leave `--pgo use=stla.profdata` out. Clang warns that many functions have no profile: those are the ones that none of the runs needed.
 
 Without `--lto=thin` you do not need LLD, and the program needs about 40% more time (25.2 s instead of 18.1 s for nine models, both without the profile). Blood also leaves this step out, without a message, when it finds no `ld.lld`. `readelf -p .comment stla` names LLD if it was done.
 

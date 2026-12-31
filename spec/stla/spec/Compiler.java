@@ -715,7 +715,7 @@ final class Compiler implements ToolGlobals {
   static boolean plain(Value v) {
     if (tlc2.value.impl.Foreign.any && tlc2.value.impl.Foreign.is(v)) return false;
     if (v instanceof IntValue || v instanceof BoolValue || v instanceof StringValue || v instanceof ModelValue || v instanceof IntervalValue) return true;
-    if (tlc2.value.impl.Itself.plain(v)) return true; if (!plainly(v)) return false; tlc2.value.impl.Itself.found(v); return true;
+    if (tlc2.value.impl.Itself.plain(v)) return true; if (!plainly(v) || !tlc2.value.impl.Foreign.sorted(v)) return false; tlc2.value.impl.Itself.found(v); return true;
   }
   private static boolean plainly(Value v) {
     if (v instanceof TupleValue) return plain(((TupleValue) v).elems);

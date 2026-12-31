@@ -15,7 +15,17 @@ public final class Ours {
   /** The operators whose class is known. One that nobody has told of here counts as the user's. */
   private static final Set<Object> all = Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>())); private static final Map<Class<?>, Boolean> known = Collections.synchronizedMap(new IdentityHashMap<>());
   /** TLC has made `v` for a method in Java. */
-  static <V> V of(Method m, V v) { if (is(m.getDeclaringClass())) all.add(v); return v; }
+  static <V> V of(Method m, V v) { brings(m); if (is(m.getDeclaringClass())) all.add(v); return v; }
+  /** The same for a method that shares an operator with others. */
+  static void brings(Method m) { if (!is(m.getDeclaringClass())) { tlc2.value.impl.Foreign.brings = true; look(m); } }
+  /** An operator of the user's: whether its class can bring values that nobody here knows. If so, TLC does everything itself, from before the first evaluation on. In Java nobody asks: that is only for tests. */
+  static void look(Method m) {
+    final Class<?> c = m.getDeclaringClass(); if (tlc2.value.impl.Foreign.any || is(c)) return; String s = looked.get(c); if (s == null) { try { s = (String) Class.forName("java.lang.Harmless").getMethod("not", Class.class).invoke(null, c); } catch (ReflectiveOperationException e) { return; } looked.put(c, s == null ? s = "" : s); stla.spec.Run.said(c, s); }
+    if (!s.isEmpty()) tlc2.value.impl.Foreign.comes();
+  }
+  private static final Map<Class<?>, String> looked = Collections.synchronizedMap(new IdentityHashMap<>());
+  /** An operator of the user's that gets another operator has a value that TLC works out at each use, and can give it back. */
+  static void look(tla2sany.semantic.OpDefNode d, Object v) { if (v instanceof tlc2.value.impl.OpValue && !(v instanceof tlc2.value.impl.OpLambdaValue || v instanceof tlc2.value.impl.OpRcdValue) && !has(v)) for (tla2sany.semantic.FormalParamNode p : d.getParams()) if (p.getArity() > 0) tlc2.value.impl.Foreign.comes(); }
   static boolean has(Object v) { return all.contains(v); }
 
   private static boolean is(Class<?> c) { Boolean b = known.get(c); if (b == null) known.put(c, b = ask(c)); return b; }

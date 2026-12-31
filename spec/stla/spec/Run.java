@@ -160,6 +160,8 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   private static void says(Engine e) { for (String s : e.terms.report()) count("question\t" + e.tool.getRootName() + "\t" + s); for (String s : e.comp.calls.report()) count("function\t" + e.tool.getRootName() + "\t" + s); for (String s : e.comp.q.report()) count("evaluator\t" + e.tool.getRootName() + "\t" + s); }
   /** Nobody needs this engine any more: its reports are written now, so that it does not stay in memory until the end. Not under the lock of the list: `count` takes the one of this class, and whoever makes an engine in `late` has that one and waits for the list. */
   private static void gone(Engine e) { if (COUNT != null) { boolean had; synchronized (reports) { had = reports.remove(e); } if (had) says(e); } Deopt.gone(e); }
+  /** For tests: what was found out about a class with operators of the user's, see `Ours.look`. */
+  public static void said(Class<?> c, String why) { count("class " + c.getName() + ": " + (why.isEmpty() ? "harmless" : "not harmless, " + why)); if (!why.isEmpty() && Deopt.ON) Deopt.once("no code", "", "", "the class " + c.getName() + " of the user's: " + why); }
   static synchronized void count(String s) { if (COUNT != null) try (java.io.FileWriter w = new java.io.FileWriter(COUNT, true)) { w.write(s + "\n"); } catch (java.io.IOException e) { } }
   /** TLC's set of fingerprints and its queue. With the compiler, the store can take their place for a while. */
   /** With one worker, TLC's set of fingerprints, made when it gets the first one that the small table has no room for; null if TLC has to make it now. See {@link Handful}. */
@@ -267,7 +269,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   public boolean stored() { return in != null && in.used(); }
   public boolean seen(long fp, TLCState s) throws java.io.IOException { return in.seen(fp, s); }
   /** The same for a next state outside of the constraints, for which TLC never asks. */
-  public void outside(TLCState s) { if (stored()) in.outside(s); }
+  public void outside(TLCState s) { if (stored() && !tlc2.value.impl.Foreign.any) in.outside(s); }
   /** For `Worker`: whether the code knows that all invariants hold for the state that was just looked for, or, if `step`, all implied actions for the step to it. */
   public boolean holds(TLCState s, boolean step) { return stored() && in.holds(s, step); }
   public boolean wrote(TLCState s) throws java.io.IOException { if (!stored()) return false; in.wrote(s); return true; }

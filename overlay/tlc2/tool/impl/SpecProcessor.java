@@ -221,6 +221,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 		snapshot = defns.snapshot();
 
 		if (opDefEvaluator != null) {
+			for (final ModuleNode m : Tool.modules(this.moduleTbl.getModuleNodes())) { for (final OpDefNode d : m.getOpDefs()) { Ours.look(d, this.defns.get(d.getName())); } } // sTLA+
 			specObj.processConstantDefns(this.defns);
 			this.quick(Tool.modules(this.moduleTbl.getModuleNodes())); // sTLA+
 
@@ -2386,12 +2387,12 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 								// a Value.
 								final Object toolObject = opDef.getBody().getToolObject(toolId);
 								if (toolObject instanceof EvaluatingValue) {
-									final Value val = new PriorityEvaluatingValue(m, evaluation.minLevel(), evaluation.priority(), opDef, (EvaluatingValue) toolObject);
+									Ours.brings(m); final Value val = new PriorityEvaluatingValue(m, evaluation.minLevel(), evaluation.priority(), opDef, (EvaluatingValue) toolObject);
 									opDef.getBody().setToolObject(toolId, val);
 				                    this.defns.put(evaluation.definition(), val);
 								} else if (toolObject instanceof PriorityEvaluatingValue) {
 									final PriorityEvaluatingValue mev = (PriorityEvaluatingValue) toolObject;
-									mev.add(new EvaluatingValue(m, evaluation.minLevel(), evaluation.priority(), opDef));
+									Ours.brings(m); mev.add(new EvaluatingValue(m, evaluation.minLevel(), evaluation.priority(), opDef));
 								} else {
 									final Value val = Ours.of(m, new EvaluatingValue(m, evaluation.minLevel(), evaluation.priority(), opDef));
 									opDef.getBody().setToolObject(toolId, val);

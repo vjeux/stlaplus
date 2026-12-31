@@ -36,6 +36,7 @@ public final class Levels implements ToolGlobals {
    * The level of an expression in a context. The same object can be asked again as long as each name means the same as before. When TLC goes through all definitions and gives those that are constant their values, that holds: whatever such a definition comes to has level 0, and so has its value.
    */
   public int of(SemanticNode e, Context c) {
+    if (Foreign.any) return from.getLevelBoundAsWritten(e, c, tool); // `getMinLevel` can be a method of the user's, and TLC calls it for each use
     Levels l = this; if (!c.isEmpty()) { l = new Levels(from, tool); l.base = c; } int k = l.of(e);
     if (CHECK && k != from.getLevelBoundAsWritten(e, c, tool)) throw new IllegalStateException("level " + k + ", and TLC finds " + from.getLevelBoundAsWritten(e, c, tool) + ": " + e); return k;
   }
