@@ -65,7 +65,10 @@ int main(int n, char **a) {
   if (stla_reserve((size_t) 64 << 30, (size_t) 1 << 28) || stla_commit((size_t) 1 << 28, 1)) { printf("no heap\n"); return 1; }
   char *h = (char *) stla_heap();
   // Pages behind the first part: usable once they are named, and clean again once they are given back.
-  if (stla_extend((size_t) 10 << 30, 65536)) wrong++;
+  if (stla_extend((size_t) 10 << 30, 65536, 0)) wrong++;
+  // The stack of a thread wants small pages, also where the system gives large ones to everybody.
+  if (stla_extend((size_t) 11 << 30, 1 << 22, 1)) wrong++;
+  h[((size_t) 11 << 30) + 5] = 7; if (h[((size_t) 11 << 30) + 5] != 7 || asks(h + ((size_t) 11 << 30)) != 0 || asks(h + ((size_t) 10 << 30)) == 0) wrong++;
   h[((size_t) 10 << 30) + 65535] = 7; if (h[((size_t) 10 << 30) + 65535] != 7 || h[(size_t) 10 << 30]) wrong++;
   if (asks(h) == 0) wrong++;
   // An array from 3 to 11 MB has small pages at both ends and large ones between, and nothing else changes: not for one of 1 MB, and not for one of 3 MB without a large page of its own.

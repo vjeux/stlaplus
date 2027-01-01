@@ -88,7 +88,14 @@ int stla_reserve(size_t most, size_t bytes) {
   return heap ? 0 : -1;
 }
 /// Gives memory behind the part that the program uses. Both numbers are multiples of a page.
-int stla_extend(size_t at, size_t bytes) { return at + bytes <= whole ? mprotect(heap + at, bytes, PROT_READ | PROT_WRITE) : -1; }
+/// With `stack`, it's the shadow stack of a thread. Nearly all of them need less than a page, so they want small ones, also where the system gives large pages to everybody: with these, each thread would have 2 MB there.
+int stla_extend(size_t at, size_t bytes, int stack) {
+  if (at + bytes > whole || mprotect(heap + at, bytes, PROT_READ | PROT_WRITE)) return -1;
+#if defined(MADV_NOHUGEPAGE)
+  if (stack) madvise(heap + at, bytes, MADV_NOHUGEPAGE);
+#endif
+  return 0;
+}
 #if defined(MADV_HUGEPAGE)
 /// So many bytes of the heap ask for large pages, see `stla_commit`.
 static size_t large;
@@ -331,12 +338,13 @@ int stla_reserve(size_t most, size_t bytes) {
   return named && AddVectoredExceptionHandler(1, touched) ? 0 : -1;
 }
 /// Names a part of the heap that may be used from now on.
-int stla_extend(size_t at, size_t bytes) {
+int stla_extend(size_t at, size_t bytes, int stack) {
+  (void) stack;
   if (at + bytes > whole) return -1;
   for (size_t u = at / UNIT, z = rounded(at + bytes, UNIT) / UNIT; u < z; u++) __atomic_fetch_or(&named[u / 8], (unsigned char) (1 << u % 8), __ATOMIC_RELEASE);
   return 0;
 }
-int stla_commit(size_t bytes, int pages) { (void) pages; return stla_extend(0, bytes); }
+int stla_commit(size_t bytes, int pages) { (void) pages; return stla_extend(0, bytes, 0); }
 /// The next one who touches it gets new memory, with zeros.
 void stla_give_back(size_t at, size_t bytes) { VirtualFree(heap + at, bytes, MEM_DECOMMIT); }
 void stla_array(size_t at, size_t bytes) { (void) at; (void) bytes; }
@@ -414,11 +422,11 @@ uint64_t stla_enter(size_t at, uint64_t *regs, uint64_t *out, uint64_t *table) {
 size_t stla_heap(void) { return (size_t) heap; }
 /// Where a new thread finds what all of them share: see `World` in gates.blood.
 size_t stla_world(void) { static View v; return (size_t) &v; }
-/// A view of memory, as Blood has it: the address and `n` elements. That of the heap, or of a new block outside of it with so many bytes, as numbers with 64 bits.
+/// A view of memory, as Blood has it: the address and `n` elements. That of the heap, or of a new block outside of it with so many bytes: with `n` = 0, as many numbers with 64 bits as it has.
 const View *stla_view(size_t bytes, size_t n) {
   static View v;
   v.at = bytes ? (void *) stla_block(bytes) : heap;
-  v.n = !v.at ? 0 : bytes ? bytes / 8 : n;
+  v.n = !v.at ? 0 : n ? n : bytes / 8;
   return &v;
 }
 
@@ -489,6 +497,42 @@ MOVE(32) MOVE(16) MOVE(8) COPY(stla_copy32)
 #define P(k) chars##k
 MOVE(32) MOVE(16) MOVE(8) COPY(stla_copy16)
 void stla_copy8(size_t to, size_t from, size_t n) { memmove(heap + to, heap + from, n); }
+typedef uint8_t Bytes16 __attribute__((vector_size(16), aligned(1), may_alias)); typedef uint16_t Chars16 __attribute__((vector_size(32), aligned(2), may_alias)); typedef uint16_t Chars8 __attribute__((vector_size(16), aligned(2), may_alias)); typedef uint64_t Two64 __attribute__((vector_size(16)));
+/// UTF-8 as chars, the way Java decodes it: a broken sequence gives one U+FFFD for each part that can't go on. Nearly all texts have only ASCII letters, so these go sixteen at a time. How many chars it makes, at most `most`. Without `a` it only counts them.
+static inline __attribute__((always_inline)) size_t utf8(const uint8_t *b, size_t n, uint16_t *a, size_t most) {
+  size_t i = 0, at = 0;
+  while (i < n && at < most) {
+    for (; n - i >= 16 && most - at >= 16; i += 16, at += 16) {
+      const Bytes16 v = *(const Bytes16 *) (b + i); const Two64 w = (Two64) v; if ((w[0] | w[1]) & 0x8080808080808080u) break;
+      if (a) *(Chars16 *) (a + at) = __builtin_convertvector(v, Chars16);
+    }
+    for (; i < n && at < most && b[i] < 128; i++, at++) if (a) a[at] = b[i];
+    while (i < n && at < most && b[i] >= 128) {
+      const uint32_t c = b[i++]; const int more = c < 0xc2 || c > 0xf4 ? 0 : c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3; uint32_t v = c & (0x3f >> more); int k = 0;
+      for (; k < more && i < n; k++, i++) {
+        const uint32_t d = b[i], least = k ? 0x80 : c == 0xe0 ? 0xa0 : c == 0xf0 ? 0x90 : 0x80, last = !k && c == 0xf4 ? 0x8f : 0xbf; if (d < least || d > last) break;
+        v = v << 6 | (d & 63);
+      }
+      if (!more || k < more || (v >= 0xd800 && v < 0xe000)) v = 0xfffd;
+      if (v < 0x10000) { if (a) a[at] = (uint16_t) v; at++; continue; }
+      if (most - at < 2) return at; if (a) { a[at] = (uint16_t) (0xd800 + ((v - 0x10000) >> 10)); a[at + 1] = (uint16_t) (0xdc00 + (v & 0x3ff)); } at += 2;
+    }
+  }
+  return at;
+}
+/// How many chars n bytes are, and the same chars in a new array that nobody else knows yet: `to` counts chars, `from` bytes. Another thread can change the bytes in between, so the second one has to know how much room there is.
+size_t stla_utf8_size(size_t from, size_t n) { return utf8((const uint8_t *) heap + from, n, 0, SIZE_MAX); }
+size_t stla_utf8(size_t to, size_t most, size_t from, size_t n) { return utf8((const uint8_t *) heap + from, n, (uint16_t *) heap + to, most); }
+/// The first place from `from` on, of n, where the m chars at `s` stand in those at `v`; n if there is none. m is at least 1. Compares the first and the last of them at eight places at once.
+size_t stla_index(size_t v, size_t n, size_t s, size_t m, size_t from) {
+  const uint16_t *a = (const uint16_t *) heap + v, *b = (const uint16_t *) heap + s; size_t i = from; if (m > n || from > n - m) return n; const size_t end = n - m + 1;
+  const Chars8 first = (Chars8) {0} + b[0], last = (Chars8) {0} + b[m - 1];
+  for (; end - i >= 8; i += 8) {
+    const Two64 w = (Two64) ((*(const Chars8 *) (a + i) == first) & (*(const Chars8 *) (a + i + m - 1) == last)); if (!(w[0] | w[1])) continue;
+    for (size_t k = i; k < i + 8; k++) if (a[k] == b[0] && !memcmp(a + k, b, m * 2)) return k;
+  }
+  for (; i < end; i++) if (a[i] == b[0] && !memcmp(a + i, b, m * 2)) return i; return n;
+}
 
 // The same for blocks outside of the heap, by their addresses. Two threads may use one word at the same time: each of them sees it as somebody has written it, and nothing in between.
 uint64_t stla_get64(size_t at) { return __atomic_load_n((uint64_t *) at, __ATOMIC_RELAXED); }

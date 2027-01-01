@@ -37,7 +37,7 @@ public class Manifest {
     at = b[e] == '\r' && e + 1 < b.length && b[e + 1] == '\n' ? e + 2 : e + 1;
     return s;
   }
-  private static String text(String l) { return new String(l.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1), java.nio.charset.StandardCharsets.UTF_8); }
+  private static String text(String l) { boolean plain = true; for (int i = 0; i < l.length() && plain; i++) plain = l.charAt(i) < 128; if (plain) return l; return new String(l.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1), java.nio.charset.StandardCharsets.UTF_8); }
   /** Lines `name: value` up to an empty one. A line that begins with a blank goes on with the one before. */
   private void section(Attributes a) throws IOException {
     for (String l; (l = line()) != null && !l.isEmpty(); ) {

@@ -257,6 +257,9 @@ public class MethodValue extends OpValue {
     }
   }
   
+  /** sTLA+: the class and the name of the method, as they stand in the text of this value. */
+  public final String named() { return this.md.getDeclaringClass().getTypeName() + "." + this.md.getName(); }
+
   public final int getMinLevel() {
 	  return minLevel;
   }

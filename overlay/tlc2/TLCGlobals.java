@@ -170,6 +170,10 @@ public class TLCGlobals
         return numWorkers;
     }
 
+    /** sTLA+: whether nobody but this thread works something out at the moment. Then a value that isn't sorted yet can be read without its lock. In a process of distributed TLC that isn't so, although the number is 1 there: see `TLCWorker.main`. */
+    public static boolean alone() { return numWorkers == 1 && !shares; }
+    private static volatile boolean shares; public static void shared() { shares = true; }
+
     public synchronized static void incNumWorkers(int n)
     {
         numWorkers += n;

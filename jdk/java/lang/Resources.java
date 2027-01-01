@@ -184,6 +184,8 @@ private static void check(File f, ZipFile z) throws IOException {
   static byte[] mine(String name) { return builtin(name); }
   /** Files of the library itself: those of the user can't take their place. */
   public static InputStream library(String name) { return new ByteArrayInputStream(builtin(name)); }
+  /** One of them that has only letters of ASCII. */
+  public static String text(String name) { return new String(builtin(name), java.nio.charset.StandardCharsets.UTF_8); }
   /** One of the big tables, or null in a program that was built without them. */
   public static InputStream table(String name) { byte[] b = tables(name); return b.length == 0 ? null : new ByteArrayInputStream(b); }
   @Fx("gc") private static native byte[] tables(String name);

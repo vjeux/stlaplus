@@ -20,7 +20,7 @@ public final class Claims {
   /** A result of an operator of the user's, for whoever called it. */
   static Value made(final Value v) { if (!Foreign.any) look(v); return v; }
   private static void look(final Value v) {
-    boolean r; try { r = right(v, 0); } catch (RuntimeException | StackOverflowError e) { r = false; } if (CHECK) count(v, r); if (!r) Foreign.comes();
+    boolean r; try { r = known(v) || !Filled.repeats(v) && right(v, 0); } catch (RuntimeException | StackOverflowError e) { r = false; } if (CHECK) count(v, r); if (!r) Foreign.comes();
   }
   private static synchronized void count(final Value v, final boolean r) { looked++; if (!r) { wrong++; System.err.println("CLAIM " + (v == null ? "null" : v.getClass().getSimpleName())); } }
   /** Deeper than this nobody looks: then TLC does it. */ private static final int DEEP = 200;
@@ -65,9 +65,9 @@ public final class Claims {
   }
   /** A copy that shares no list with `v`. TLC's `deepCopy` gives back a set as it is. */
   private static Value copy(final Value v) {
-    if (v instanceof TupleValue) return new TupleValue(copy(((TupleValue) v).elems)); if (v instanceof SetEnumValue) return new SetEnumValue(copy(((SetEnumValue) v).elems.toArray()), v.isNormalized());
-    if (v instanceof RecordValue) return new RecordValue(((RecordValue) v).names.clone(), copy(((RecordValue) v).values), v.isNormalized());
-    if (v instanceof FcnRcdValue) { final FcnRcdValue f = (FcnRcdValue) v; return f.domain == null ? new FcnRcdValue(f.intv, copy(f.values)) : new FcnRcdValue(copy(f.domain), copy(f.values), f.isNormalized()); } return v;
+    if (v instanceof TupleValue) return new TupleValue(copy(((TupleValue) v).elems)); if (v instanceof SetEnumValue) { final boolean n = v.isNormalized(); return new SetEnumValue(copy(((SetEnumValue) v).elems.toArray()), n); }
+    if (v instanceof RecordValue) { final RecordValue r = ((RecordValue) v).snapshot(); return new RecordValue(r.names.clone(), copy(r.values), r.isNormalized()); }
+    if (v instanceof FcnRcdValue) { final FcnRcdValue f = ((FcnRcdValue) v).snapshot(); return f.domain == null ? new FcnRcdValue(f.intv, copy(f.values)) : new FcnRcdValue(copy(f.domain), copy(f.values), f.isNormalized()); } return v;
   }
   private static Value[] copy(final Value[] l) { final Value[] r = new Value[l.length]; for (int i = 0; i < r.length; i++) r[i] = copy(l[i]); return r; }
   /** Whether there are only lists in it, so that a copy shares nothing that is sorted later. With `-coverage` TLC counts how often it lists an interval. */

@@ -9,8 +9,8 @@ pub const Path.null: Path = Path { r: 0 }
 @inline(always) pub fn Path.keep(this: Path, sf: u32, k: u64, vm: VM) -> Path { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Path.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Path }
 @inline(always) pub fn Path.cast(o: u32, vm: VM) -> Path fails { Ex } { if o != 0 && !Path.is(o, vm) { fail badCast(o, C_Path, vm) }; Path { r: o } }
-@inline(always) pub fn Path.DRIVES_(vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[273].load(std.sync.Ordering.Relaxed) != 0 }
-@inline(always) pub fn Path.DRIVES_set(v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[273].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Path.DRIVES_(vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[274].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Path.DRIVES_set(v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[274].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Path.b_(this: Path, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
 /// For an object that was just made: nothing was collected since then.
 @inline(always) pub fn Path.b_new(this: Path, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
@@ -19,8 +19,8 @@ pub const Path.null: Path = Path { r: 0 }
 /// For an object that was just made: nothing was collected since then.
 @inline(always) pub fn Path.s_new(this: Path, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Path.s_set(this: Path, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
-@inline(always) pub fn Path.elsewhere_(vm: VM) -> Boolean { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Boolean { r: m[274].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn Path.elsewhere_set(v: Boolean, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[274].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Path.elsewhere_(vm: VM) -> Boolean { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Boolean { r: m[275].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Path.elsewhere_set(v: Boolean, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[275].store(v.r, std.sync.Ordering.Relaxed) }
 
 // A path consists of bytes: each character stands for one of them. So a file has the right name even if its bytes are no text in the user's encoding. On Windows it is the text itself, as `Drives.path` writes it.
 // the text
@@ -43,7 +43,10 @@ pub fn Path.named(b: Str, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } 
 
 @overflow(wrap)
 pub fn Path.of_Str_Strs(first: Str, more: Arr, vm: VM, mut th: Th) -> Path needs { Os } fails { Ex } {
-    let sf = th.enter(3, 3, vm)?
+    if ((more.len(0x8380b9c, vm)? == 0) && !Path.DRIVES_(vm)) && Path.plain(first, vm, mut th)? {
+        return Path.clean(first, vm, mut th)?
+    }
+    let sf = th.enter(4, 4, vm)?
     let b: StringBuilder = StringBuilder.new_Str(first, vm, mut th)?.keep(sf, 0, vm)
     {
         let arr_: Arr = more
@@ -64,16 +67,18 @@ pub fn Path.of_Str_Strs(first: Str, more: Arr, vm: VM, mut th: Th) -> Path needs
     if Path.DRIVES_(vm) {
         return leave(Path.new(Drives.path(StringBuilder.toString(b.nn(0x2101833)?, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?, sf, mut th)
     }
+    // Java takes superfluous slashes out first: its errors name the path without them, but one with a zero.
     if (AbstractStringBuilder.indexOf_Str_v(AbstractStringBuilder { r: b.r }.nn(0x4c64ea4)?, S__00000, vm, mut th)? >= 0) {
         Path.of_Str_Strs_x1(b, vm, mut th)?
         return leave(Path.null, sf, mut th)
     }
-    let x: ByteArr = Host.exact(StringBuilder.toString(b.nn(0x2101833)?, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?
+    let s: Str = Path.clean(StringBuilder.toString(b.nn(0x2101833)?, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.nn(0x79210e9)?.b_(vm).keep(sf, 1, vm)
+    let x: ByteArr = Host.exact(s, vm, mut th)?
     if x.r == 0 {
-        Path.of_Str_Strs_x2(b, vm, mut th)?
+        Path.of_Str_Strs_x2(s, vm, mut th)?
         return leave(Path.null, sf, mut th)
     }
-    return leave(Path.clean(Host.raw(x.keep(sf, 1, vm), vm, mut th)?.keep(sf, 2, vm), vm, mut th)?, sf, mut th)
+    return leave(Path.new(Host.raw(x.keep(sf, 2, vm), vm, mut th)?.keep(sf, 3, vm), vm, mut th)?, sf, mut th)
 }
 
 // A part of of_Str_Strs that ends with an exception.
@@ -85,11 +90,27 @@ pub fn Path.of_Str_Strs(first: Str, more: Arr, vm: VM, mut th: Th) -> Path needs
 }
 
 // A part of of_Str_Strs that ends with an exception.
-@cold fn Path.of_Str_Strs_x2(b: StringBuilder, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.begin(2, vm)
-    vm.st(sf, b.r)
+@cold fn Path.of_Str_Strs_x2(s: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    vm.st(sf, s.r)
     th.begun(sf, vm)?
-    fail thrown(({ let _ = Throwable.on(vm, mut th)?; InvalidPathException.new_Str_Str(StringBuilder.toString(b.nn(0x2101833)?, vm, mut th)?.keep(sf, 1, vm), S_Malformed_input_or_input_contains_unma, vm, mut th)? }).r)
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; InvalidPathException.new_Str_Str(s, S_Malformed_input_or_input_contains_unma, vm, mut th)? }).r)
+}
+
+/// Whether each character stands for the byte with its number, in every encoding that a system can have here, and none of them is zero.
+@overflow(wrap)
+pub fn Path.plain(s: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    {
+        let i: i32 = 0
+        while i < Str.length(s.nn(0xe85ccab)?, vm)? {
+            let c: u16 = Str.charAt(s.nn(0xd49a419)?, i, vm, mut th)?
+            if (c == 0u16) || (c >= 128u16) {
+                return false
+            }
+            i = i + 1
+        }
+    }
+    return true
 }
 
 /// Without slashes that say nothing.
@@ -614,9 +635,9 @@ pub fn Path.clinit(vm: VM) {
     Path.DRIVES_set(Sys.windows(), vm)
     return ()
 }
-@inline(always) pub fn Path.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(272) { return vm }; Path.start(vm, mut th)?; vm }
+@inline(always) pub fn Path.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(273) { return vm }; Path.start(vm, mut th)?; vm }
 @cold pub fn Path.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if !initBegin(272, C_Path, vm, mut th)? { return () }
+    if !initBegin(273, C_Path, vm, mut th)? { return () }
     Path.clinit(vm)
-    initEnd(272, vm)
+    initEnd(273, vm)
 }

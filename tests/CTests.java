@@ -19,7 +19,8 @@ public class CTests {
   record Test(String name, String build, String run, String says, long least, Mistake mistake) {}
   static final String CC = System.getProperty("cc", System.getenv().getOrDefault("CC", "cc")), CP = System.getProperty("classes"), MARCH = System.getProperty("os.arch").equals("aarch64") ? "" : "-march=native ", MEMORY = "runtime/native/memory.c";
   static final List<Test> TESTS = new ArrayList<>(List.of(
-      new Test("tests/memory.c", MARCH + "tests/memory.c runtime/native/system.c -lm", "", "(\\d+) checks, all right", 930_609, new Mistake(MEMORY, "ONE(8, i); i += 8 / sizeof(T); }", "ONE(8, i); i += 4 / sizeof(T); }")),
+      new Test("tests/memory.c", MARCH + "tests/memory.c runtime/native/system.c -lm", "", "(\\d+) checks, all right", 1_451_145, new Mistake(MEMORY, "ONE(8, i); i += 8 / sizeof(T); }", "ONE(8, i); i += 4 / sizeof(T); }")),
+      new Test("tests/memory.c", MARCH + "tests/memory.c runtime/native/system.c -lm", "", "(\\d+) checks, all right", 1_451_145, new Mistake(MEMORY, "const size_t end = n - m + 1;", "const size_t end = n - m;")),
       new Test("tests/room.c", "-pthread tests/room.c runtime/native/system.c -lm", "", "(\\d+) uses, 0 wrong", 2_880_000, new Mistake(MEMORY, "void stla_drop(size_t at, size_t bytes) { forget((char *) at, bytes); }", "void stla_drop(size_t at, size_t bytes) { }")),
       new Test("tests/spec/beside.c", "-pthread tests/spec/beside.c", "3 4", "4 threads, (\\d+) rounds of .*: 0 times .*, 0 rounds .*", 1_000, new Mistake(null, "", "3 4 both"))));
   /** Files that aren't tests of their own: libraries for the tests in Java, which say so if they are missing, and for measurements. */

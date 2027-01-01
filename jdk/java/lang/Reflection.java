@@ -144,6 +144,14 @@ public final class Reflection {
     c = d.charAt(0) == '[' ? array(d) : type(d); if (c.user == null) synchronized (TYPES) { TYPES.put(d, c); } return c;
   }
 
+  /** The same for a part of a text. `NEAR` has the last class for each length of a name, so most of them need no string of their own. Threads may take each other's place there. */
+  private static Class<?> known(String s, int from, int to) {
+    int n = to - from - 2; if (n < 0 || s.charAt(from) != 'L') return known(s.substring(from, to));
+    Class<?> c = NEAR[n & 63]; if (c != null && c.getName().length() == n && s.startsWith(c.getName(), from + 1)) return c;
+    c = known(s.substring(from, to)); if (c.user == null) NEAR[n & 63] = c; return c;
+  }
+  private static final Class<?>[] NEAR = new Class<?>[64];
+
   /** Goes through the lines of `describe` and their words, which have one blank between them. So whoever wants one field of a class does not need the words of all its methods. */
   private static final class Lines {
     private final String s; private int at, end, next;
@@ -159,11 +167,11 @@ public final class Reflection {
     String word() { int k = until(' '), from = at; at = k + 1; return k - from == 1 && s.charAt(from) == '-' ? "-" : s.substring(from, k); }
     void skip() { at = until(' ') + 1; }
     int number() { boolean minus = s.charAt(at) == '-'; if (minus) at++; int n = 0; for (; at < end && s.charAt(at) != ' '; at++) n = n * 10 + s.charAt(at) - '0'; at++; return minus ? -n : n; }
-    Class<?> type() { return known(word()); }
+    Class<?> type() { int k = until(' '), from = at; at = k + 1; return known(s, from, k); }
     /** Types with commas between them; `-` for none. */
     Class<?>[] types() {
       int z = until(' '); if (z - at == 1 && s.charAt(at) == '-') { at = z + 1; return new Class<?>[0]; } int n = 1; for (int k = at; k < z; k++) if (s.charAt(k) == ',') n++;
-      Class<?>[] r = new Class<?>[n]; for (int i = 0; i < n; i++) { int k = at; while (k < z && s.charAt(k) != ',') k++; r[i] = known(s.substring(at, k)); at = k + 1; } return r;
+      Class<?>[] r = new Class<?>[n]; for (int i = 0; i < n; i++) { int k = at; while (k < z && s.charAt(k) != ',') k++; r[i] = known(s, at, k); at = k + 1; } return r;
     }
   }
   /** Somebody asks for the members of a class: only a class of the user's does that, in bytecode or by reflection. SANY has found out only a part of what stands in the fields of its nodes, see `tla2sany.semantic.LevelNode.watched`. */

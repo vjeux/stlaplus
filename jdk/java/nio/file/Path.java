@@ -14,14 +14,18 @@ public final class Path implements Comparable<Path>, Iterable<Path> {
   /** The path for a name that the system has given, of which each character is a byte. */
   static Path named(String b) { return new Path(DRIVES ? Host.textOf(b) : b); }
   public static Path of(String first, String... more) {
+    if (more.length == 0 && !DRIVES && plain(first)) return clean(first);
     StringBuilder b = new StringBuilder(first);
     for (String m : more) if (!m.isEmpty()) { if (b.length() > 0) b.append(File.separatorChar); b.append(m); }
     if (DRIVES) return new Path(Drives.path(b.toString()));
+    // Java takes superfluous slashes out first: its errors name the path without them, but one with a zero.
     if (b.indexOf("\0") >= 0) throw new InvalidPathException(b.toString(), "Nul character not allowed");
-    byte[] x = Host.exact(b.toString());
-    if (x == null) throw new InvalidPathException(b.toString(), "Malformed input or input contains unmappable characters");
-    return clean(Host.raw(x));
+    String s = clean(b.toString()).b; byte[] x = Host.exact(s);
+    if (x == null) throw new InvalidPathException(s, "Malformed input or input contains unmappable characters");
+    return new Path(Host.raw(x));
   }
+  /** Whether each character stands for the byte with its number, in every encoding that a system can have here, and none of them is zero. */
+  private static boolean plain(String s) { for (int i = 0; i < s.length(); i++) { char c = s.charAt(i); if (c == 0 || c >= 128) return false; } return true; }
   /** Without slashes that say nothing. */
   private static Path clean(String s) { return new Path(s.isEmpty() ? "" : new File(s).getPath()); }
   public static Path of(URI uri) {

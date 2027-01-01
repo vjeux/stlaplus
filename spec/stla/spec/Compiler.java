@@ -610,11 +610,13 @@ final class Compiler implements ToolGlobals {
    * notice that: then TLC has to do the first such state, see `QuietTool.filled`. With a VIEW, TLC only lists what is in the view, see `Terms.viewed`.
    */
   private Value apart(Value v) {
-    if (!terms.viewed && !tlc2.value.impl.Filled.still(v) && !(v instanceof Enumerable && more(v, Terms.WRITTEN_MOST))) {
+    if (Nests.none(v, terms, false)) throw ask("a set that is made of too many others");
+    Terms t = terms.viewed ? null : terms;
+    if (t != null && !tlc2.value.impl.Filled.still(v, t::own) && !(v instanceof Enumerable && more(v, Terms.WRITTEN_MOST))) {
       // Constraints look at it before the fingerprint, and what TLC sorts away then is still there for them. Where there are none, nobody does: the rest of the action has the expression, not this value. Then TLC does not have to work it out once more, which can take long.
-      if (early && Questions.loses(v)) throw ask("a set with equal members that are not the same"); v.fingerPrint(tlc2.util.FP64.New());
+      if (early && Questions.loses(v, t)) throw ask("a set with equal members that are not the same"); v.fingerPrint(tlc2.util.FP64.New());
     }
-    try { return fresh(v); } catch (Code.Ask e) { return v; }
+    try { return fresh(v, false, t == null ? null : t::own); } catch (Code.Ask e) { return v; }
   }
   /** Whether somebody looks at a next state before TLC takes its fingerprint. With symmetry TLC sorts what it has permuted, and nobody has found a case where that shows. */ private final boolean early;
   /** What TLC takes the fingerprint of, where that is not the state; null if it is. */
@@ -3082,6 +3084,7 @@ final class Compiler implements ToolGlobals {
   /** At most so many members, without listing anything; too many if nobody knows. */
   private static long most(Value v) {
     if (v instanceof SetPredValue && filters.get()[0]) return most(((SetPredValue) v).inVal);
+    int have = tlc2.value.impl.Filled.size(v); if (have >= 0) return have;
     final long many = 1L << 20; if (v instanceof SetEnumValue) return ((SetEnumValue) v).elems.size(); if (v instanceof IntervalValue) return Math.max(0, (long) ((IntervalValue) v).high - ((IntervalValue) v).low + 1);
     if (v instanceof SetCupValue) return Math.min(many, most(((SetCupValue) v).set1) + most(((SetCupValue) v).set2)); if (v instanceof SetDiffValue) return most(((SetDiffValue) v).set1); if (v instanceof SetCapValue) return most(((SetCapValue) v).set1);
     if (v instanceof UnionValue && ((UnionValue) v).set instanceof SetEnumValue) { long n = 0; for (Value x : ((SetEnumValue) ((UnionValue) v).set).elems.toArray()) n = Math.min(many, n + most(x)); return n; } if (v instanceof SubsetValue) { long n = most(((SubsetValue) v).set); return n > 20 ? many : 1L << n; }
@@ -3390,24 +3393,25 @@ final class Compiler implements ToolGlobals {
     int n = b.count(); b.start(); code.loop(n, i -> code.when(b.here(i), () -> alone(() -> then.accept(b.at(i)))));
   }
   /** A new object for the same set, without anything that TLC may have filled in or not. */
-  static Value fresh(Value v) { return fresh(v, false); }
+  static Value fresh(Value v) { return fresh(v, false, null); }
+  private static Value fresh(Value v, boolean loose) { return fresh(v, loose, null); }
   /** `loose`: also with a part that nobody has sorted yet, such as the set in UNION {[1..n -> S] : n \in 0..3}. It stays as it was written. */
-  private static Value fresh(Value v, boolean loose) {
-    if (plain(v)) return v;
-    if (v instanceof SubsetValue && !(v instanceof KSubsetValue)) return new SubsetValue(fresh(((SubsetValue) v).set, loose));
-    if (v instanceof UnionValue) return new UnionValue(fresh(((UnionValue) v).set, loose));
-    if (v instanceof SetCupValue) return new SetCupValue(fresh(((SetCupValue) v).set1, loose), fresh(((SetCupValue) v).set2, loose));
-    if (v instanceof SetCapValue) return new SetCapValue(fresh(((SetCapValue) v).set1, loose), fresh(((SetCapValue) v).set2, loose));
-    if (v instanceof SetDiffValue) return new SetDiffValue(fresh(((SetDiffValue) v).set1, loose), fresh(((SetDiffValue) v).set2, loose));
-    if (v instanceof SetOfFcnsValue) return new SetOfFcnsValue(fresh(((SetOfFcnsValue) v).domain, loose), fresh(((SetOfFcnsValue) v).range, loose));
-    if (v instanceof SetOfRcdsValue) return new SetOfRcdsValue(((SetOfRcdsValue) v).names.clone(), fresh(((SetOfRcdsValue) v).values, loose), true);
-    if (v instanceof SetOfTuplesValue) return new SetOfTuplesValue(fresh(((SetOfTuplesValue) v).sets, loose));
+  static Value fresh(Value v, boolean loose, java.util.function.Predicate<Value> own) {
+    if (plain(v) || own != null && own.test(v)) return v;
+    if (v instanceof SubsetValue && !(v instanceof KSubsetValue)) return new SubsetValue(fresh(((SubsetValue) v).set, loose, own));
+    if (v instanceof UnionValue) return new UnionValue(fresh(((UnionValue) v).set, loose, own));
+    if (v instanceof SetCupValue) return new SetCupValue(fresh(((SetCupValue) v).set1, loose, own), fresh(((SetCupValue) v).set2, loose, own));
+    if (v instanceof SetCapValue) return new SetCapValue(fresh(((SetCapValue) v).set1, loose, own), fresh(((SetCapValue) v).set2, loose, own));
+    if (v instanceof SetDiffValue) return new SetDiffValue(fresh(((SetDiffValue) v).set1, loose, own), fresh(((SetDiffValue) v).set2, loose, own));
+    if (v instanceof SetOfFcnsValue) return new SetOfFcnsValue(fresh(((SetOfFcnsValue) v).domain, loose, own), fresh(((SetOfFcnsValue) v).range, loose, own));
+    if (v instanceof SetOfRcdsValue) return new SetOfRcdsValue(((SetOfRcdsValue) v).names.clone(), fresh(((SetOfRcdsValue) v).values, loose, own), true);
+    if (v instanceof SetOfTuplesValue) return new SetOfTuplesValue(fresh(((SetOfTuplesValue) v).sets, loose, own));
     if (v instanceof UserValue) return v;
-    if (v instanceof SetEnumValue && (loose || v.isNormalized())) return new SetEnumValue(fresh(((SetEnumValue) v).elems.toArray(), loose), v.isNormalized());
+    if (v instanceof SetEnumValue && (loose || v.isNormalized())) return new SetEnumValue(fresh(((SetEnumValue) v).elems.toArray(), loose, own), v.isNormalized());
     // A filter with a list is one for good.
     if (v instanceof SetPredValue && tlc2.value.impl.Filled.itself(v)) return v; throw ask("a set that TLC may have listed or not");
   }
-  private static Value[] fresh(Value[] l, boolean loose) { Value[] r = new Value[l.length]; for (int i = 0; i < r.length; i++) r[i] = fresh(l[i], loose); return r; }
+  private static Value[] fresh(Value[] l, boolean loose, java.util.function.Predicate<Value> own) { Value[] r = new Value[l.length]; for (int i = 0; i < r.length; i++) r[i] = fresh(l[i], loose, own); return r; }
   /**
    * The members of a set that TLC keeps as it was written, in the order in which it takes them. Each action that goes through the same constant asks for them, also for each way of writing it, and there can be 65,536 of them: so they are kept, and the array is always the same one, which `Lists` knows by itself. What could make another list
    * of it, or another order, has to be looked at each time: whether TLC has listed or sorted something in it meanwhile.

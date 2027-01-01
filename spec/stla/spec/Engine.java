@@ -31,7 +31,8 @@ public final class Engine {
   /** Whether TLC goes through a set in the same order before and after it has listed it. */
   public static boolean steady(Value v) { return Questions.steady(v); }
   /** The same for one of TLC's own objects. It is made again for that: to go through SUBSET S, TLC counts the members of S, and lists them. False if TLC can't go through it: `[a : Seq(S)]` has no end. */
-  public static boolean ordered(Value v) { try { return Questions.steady(Compiler.fresh(v)); } catch (IllegalStateException e) { Run.slip(e, "while a value was looked at"); return false; } catch (RuntimeException e) { return false; } }
+  public static boolean ordered(Value v) { return ordered(v, null); }
+  public static boolean ordered(Value v, java.util.function.Predicate<Value> own) { try { return Questions.steady(Compiler.fresh(v, false, own)); } catch (IllegalStateException e) { Run.slip(e, "while a value was looked at"); return false; } catch (RuntimeException e) { return false; } }
   /** Whether TLC can compare each two of these values. */
   public static boolean fit(Value[] l, int n) { return Questions.near(l, n); }
   /** The same for one value after the other: whether TLC can compare it with each one that came before. As soon as one can't be compared, nobody may ask any more. */

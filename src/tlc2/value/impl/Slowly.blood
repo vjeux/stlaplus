@@ -1,0 +1,100 @@
+namespace stla
+
+// Translated from tlc2/value/impl/Slowly.java
+
+// For tests, `-Dstla.sorts=slow`. TLC sorts a record or a function where it stands, and with several workers others can have the same one. So TLC's rule is that whoever reads one that isn't sorted yet has its lock. Without the lock it could find the names in order already and the values not yet, and take one field for another. That takes some
+// nanoseconds, so a mistake there shows once in thousands of runs, or never.
+//
+// With this option the names stand in order for some microseconds, and the values don't yet: every second time they are the old ones, as in TLC in the middle of it, and else a text stands in place of each of them that says what has happened. So whoever reads without the lock gets another record, or something that is nowhere in the specification.
+// class tlc2.value.impl.Slowly
+@derive(Copy, Eq) pub struct Slowly { pub r: u32 }
+pub const Slowly.null: Slowly = Slowly { r: 0 }
+@inline(always) pub fn Slowly.nn(this: Slowly, site: u64) -> Slowly fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Slowly.keep(this: Slowly, sf: u32, k: u64, vm: VM) -> Slowly { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Slowly.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Slowly }
+@inline(always) pub fn Slowly.cast(o: u32, vm: VM) -> Slowly fails { Ex } { if o != 0 && !Slowly.is(o, vm) { fail badCast(o, C_Slowly, vm) }; Slowly { r: o } }
+@inline(always) pub fn Slowly.ON_(vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3592].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Slowly.ON_set(v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3592].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Slowly.GONE_(vm: VM) -> Value { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Value { r: m[3593].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Slowly.GONE_set(v: Value, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3593].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Slowly.left_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3594].load(std.sync.Ordering.SeqCst).to_i32() }
+@inline(always) @overflow(wrap) pub fn Slowly.left_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3594].store(v.to_u32(), std.sync.Ordering.SeqCst) }
+@inline(always) @overflow(wrap) pub fn Slowly.spun_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3595].load(std.sync.Ordering.SeqCst).to_i32() }
+@inline(always) @overflow(wrap) pub fn Slowly.spun_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3595].store(v.to_u32(), std.sync.Ordering.SeqCst) }
+
+@inline(always) pub fn Slowly.init(this: Slowly) {
+    return ()
+}
+pub fn Slowly.new(vm: VM, mut th: Th) -> Slowly needs { Os } fails { Ex } {
+    let this = Slowly { r: alloc(C_Slowly, 1, vm, mut th)? }
+    this.init()
+    published()
+    return this
+}
+
+// So many of them take long. Afterwards it's one of 64, or a large model would never end.
+@overflow(wrap)
+pub fn Slowly.waits(n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if (n < 0) && ((n & 126) != 0) {
+        return ()
+    }
+    {
+        let t: i64 = System.nanoTime(System.on(vm, mut th)?, mut th)
+        while (System.nanoTime(System.on(vm, mut th)?, mut th) - t) < 20000i64 {
+            th.poll(vm)
+            Slowly.spun_set(n, vm)
+        }
+    }
+    return ()
+}
+
+/// Somebody has sorted copies, `n` or `d` and `l`, and has the lock: now they come to where the others can see them. The values come last, as TLC moves them.
+@overflow(wrap)
+pub fn Slowly.moves(names: Arr, n: Arr, values: Arr, l: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let k: i32 = { let t1: i32 = Slowly.left_(vm) - 1; Slowly.left_set(t1, vm); t1 }
+    System.arraycopy(Object { r: n.r }, 0, Object { r: names.r }, 0, n.len(0xe7ad194, vm)?, System.on(vm, mut th)?, mut th)?
+    if (k & 1) != 0 {
+        Arrays.fill_Objects_int_int_Object(values, 0, n.len(0xe7ad194, vm)?, Object { r: Slowly.GONE_(vm).r }, vm, mut th)?
+    }
+    Slowly.waits(k, vm, mut th)?
+    System.arraycopy(Object { r: l.r }, 0, Object { r: values.r }, 0, n.len(0xe7ad194, vm)?, System.on(vm, mut th)?, mut th)?
+    return ()
+}
+
+/// Whether each name is there once. Else TLC fails in the middle, and the record stays half sorted.
+@overflow(wrap)
+pub fn Slowly.once(n: Arr, vm: VM) -> bool fails { Ex } {
+    {
+        let i: i32 = 0
+        while i < n.len(0xe7ad194, vm)? {
+            {
+                let j: i32 = 0
+                while j < i {
+                    if (((UniqueString { r: n.at(i, 0x16a9c2a, vm)? }.r == 0) || (UniqueString { r: n.at(j, 0x16a9c2a, vm)? }.r == 0)) || ({ let t1: UniqueString = UniqueString { r: n.at(i, 0x16a9c2a, vm)? }; let t2: UniqueString = UniqueString { r: n.at(j, 0x16a9c2a, vm)? }; UniqueString.equals_UniqueString(t1.nn(0xfc84b81)?, t2, vm)? })) {
+                        return false
+                    }
+                    j = j + 1
+                }
+            }
+            i = i + 1
+        }
+    }
+    return true
+}
+
+// Static initializers
+pub fn Slowly.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    Slowly.ON_set(Str.equals(S_slow, Object { r: System.getProperty_Str(S_stla_sorts, System.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, vm)
+    Slowly.GONE_set(if Slowly.ON_(vm) { Value { r: ({ let _ = Value.on(vm, mut th)?; StringValue.new_Str(S_a_value_that_was_read_while_another_wo, vm, mut th)? }).r } } else { Value.null }, vm)
+    Slowly.left_set(100000, vm)
+    th.sp = sf; return ()
+}
+@inline(always) pub fn Slowly.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(3591) { return vm }; Slowly.start(vm, mut th)?; vm }
+@cold pub fn Slowly.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(3591, C_Slowly, vm, mut th)? { return () }
+    try {
+        Slowly.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(3591, C_Slowly, e, vm, mut th) } }
+    initEnd(3591, vm)
+}

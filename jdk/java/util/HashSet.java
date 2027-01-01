@@ -24,6 +24,17 @@ public class HashSet<E> extends AbstractSet<E> implements Set<E>, Cloneable, jav
   public boolean isEmpty() { return map == null || map.size == 0; }
   public boolean contains(Object o) { return map != null && map.containsKey(o); }
   public boolean add(E e) { return made().put(e, PRESENT) == null; }
+  /** The same for a set of this class, and not of one below it, without an iterator: in its order, and with its exception if somebody changes that set meanwhile. */
+  @Override public boolean addAll(Collection<? extends E> c) {
+    if (c == null || c.getClass() != HashSet.class) return super.addAll(c);
+    @SuppressWarnings("unchecked") final HashMap<E, Object> m = ((HashSet<E>) c).map; if (m == null || m.size == 0) return false;
+    final HashMap.Node<E, Object>[] t = m.table; final int was = m.modCount; int at = 0; boolean r = false; HashMap.Node<E, Object> n = null;
+    while (true) {
+      while (n == null) { if (at == t.length) return r; n = t[at++]; }
+      if (m.modCount != was) throw new ConcurrentModificationException();
+      final E e = n.key; if ((n = n.next) == null) while (at < t.length && (n = t[at++]) == null) { } if (add(e)) r = true;
+    }
+  }
   public boolean remove(Object o) { if (map == null) { HashMap.hash(o); return false; } return map.remove(o) == PRESENT; } // Java asks for the hash code of o, also here
   public void clear() { made().clear(); }
   @SuppressWarnings("unchecked") public Object clone() {

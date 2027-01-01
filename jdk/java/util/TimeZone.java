@@ -230,7 +230,7 @@ public class TimeZone implements Cloneable, java.io.Serializable {
   private static TimeZone search(String id) {
     TimeZone z = custom(id);
     if (z != null) return z;
-    if (names == null) try (InputStream in = Resources.library("zones.txt")) { names = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1); } catch (IOException e) { return null; }
+    if (names == null) names = Resources.text("zones.txt");
     int i = -1, n = id.length();
     if (n == 0 || id.indexOf(' ') >= 0 || id.indexOf(',') >= 0 || id.indexOf('\n') >= 0) return null;
     // In front of a zone there is a comma, or the blank behind the second name; the names have blanks before and behind them, too.

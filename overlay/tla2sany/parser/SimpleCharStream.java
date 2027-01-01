@@ -26,6 +26,8 @@ public class SimpleCharStream
   private Reader inputStream;
   /** The bytes behind `inputStream` if they are UTF-8 and nobody has read any yet: then they are decoded in one go. */
   private InputStream bytes;
+  /** -1 if everything was read and the word `algorithm` is nowhere in it. Then there is no PlusCal in the file, see `pcal.Validator`. */
+  int algorithm;
 
   // Line and column are those of the character at `at`. The first two and `begin` are for `tokenBegin`.
   private int startLine, startColumn, at, begin, beginLine, beginColumn;
@@ -37,7 +39,7 @@ public class SimpleCharStream
     bytes = from;
     startLine = startline;
     startColumn = startcolumn;
-    text = null;
+    text = null; algorithm = 0;
     size = tokenBegin = 0;
     bufpos = -1;
     begin = -2;
@@ -61,6 +63,7 @@ public class SimpleCharStream
       {
         byte[] b = new byte[Math.min(Math.max(bytes.available(), 0), MOST - 1) + 1];
         int k = 0;
+        boolean all = false;
         try
         {
           for (;;)
@@ -70,10 +73,13 @@ public class SimpleCharStream
             if (m < 0) break;
             k += m;
           }
+          all = true;
         }
         finally
         {
-          c = new String(b, 0, k, java.nio.charset.StandardCharsets.UTF_8).toCharArray();
+          final String s = new String(b, 0, k, java.nio.charset.StandardCharsets.UTF_8);
+          algorithm = all && !s.contains("algorithm") ? -1 : 1;
+          c = s.toCharArray();
           n = c.length;
         }
       }

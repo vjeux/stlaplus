@@ -141,6 +141,7 @@ public final class String implements java.io.Serializable, Comparable<String>, C
     if (from >= n) return m == 0 ? n : -1;
     if (from < 0) from = 0;
     if (m == 0) return from;
+    if (n - from >= 64 && n <= v.length && m <= s.length) return Native.index(v, n, s, m, from); // the lengths: another thread can change a builder at the same time
     for (int i = from; i <= n - m; i++) {
       if (v[i] != s[0]) continue;
       int k = 1;

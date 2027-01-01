@@ -6,7 +6,9 @@ public class ArrayDeque<E> extends AbstractCollection<E> implements Deque<E>, Cl
 
   public ArrayDeque() { this(16); }
   public ArrayDeque(int cap) { a = new Object[Math.max(cap, 1)]; }
-  public ArrayDeque(Collection<? extends E> c) { this(c.size()); addAll(c); }
+  public ArrayDeque(Collection<? extends E> c) { this(c.size()); all(c); }
+  private void all(Collection<? extends E> c) { c.forEach(this::addLast); }
+  public boolean addAll(Collection<? extends E> c) { int had = n; c.size(); all(c); return n > had; } // Java asks for the size first, too
   private int slot(int i) { int k = head + i; return k >= a.length ? k - a.length : k; }
   @SuppressWarnings("unchecked") private E at(int i) { return (E) a[slot(i)]; }
   private void room() {
@@ -46,6 +48,12 @@ public class ArrayDeque<E> extends AbstractCollection<E> implements Deque<E>, Cl
   public void clear() { while (n > 0) pollFirst(); head = 0; }
   @SuppressWarnings("unchecked") public ArrayDeque<E> clone() {
     try { ArrayDeque<E> d = (ArrayDeque<E>) super.clone(); d.a = a.clone(); return d; } catch (CloneNotSupportedException e) { throw new InternalError(e); }
+  }
+  /** All that is there at the beginning, also if this changes meanwhile. If something came or went behind the last one, it says so at the end. */
+  @Override public void forEach(java.util.function.Consumer<? super E> f) {
+    Objects.requireNonNull(f); final Object[] b = a; final int from = head, k = n, end = slot(n);
+    for (int i = 0; i < k; i++) { int j = from + i; @SuppressWarnings("unchecked") E e = (E) b[j >= b.length ? j - b.length : j]; f.accept(e); }
+    if (a != b || slot(n) != end) throw new ConcurrentModificationException();
   }
   public Iterator<E> iterator() {
     return new Iterator<E>() {

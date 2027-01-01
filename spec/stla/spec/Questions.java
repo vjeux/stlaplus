@@ -841,8 +841,8 @@ final class Questions {
   private static Value sorted(Value v, Terms t) {
     if (Compiler.plain(v) || t != null && t.own(v)) return v;
     if (v instanceof TupleValue) { Value[] l = sorted(((TupleValue) v).elems, t); return l == null ? null : new TupleValue(l); }
-    if (v instanceof RecordValue) { RecordValue r = (RecordValue) v; Value[] l = sorted(r.values, t); return l == null ? null : new RecordValue(r.names.clone(), l, r.isNormalized()).normalize(); }
-    if (v instanceof FcnRcdValue) { FcnRcdValue f = (FcnRcdValue) v; Value[] l = sorted(f.values, t); if (l == null) return null; if (f.intv != null) return new FcnRcdValue(f.intv, l); Value[] d = sorted(f.domain, t); return d == null ? null : new FcnRcdValue(d, l, false).normalize(); }
+    if (v instanceof RecordValue) { RecordValue r = ((RecordValue) v).snapshot(); Value[] l = sorted(r.values, t); return l == null ? null : new RecordValue(r.names.clone(), l, r.isNormalized()).normalize(); }
+    if (v instanceof FcnRcdValue) { FcnRcdValue f = ((FcnRcdValue) v).snapshot(); Value[] l = sorted(f.values, t); if (l == null) return null; if (f.intv != null) return new FcnRcdValue(f.intv, l); Value[] d = sorted(f.domain, t); return d == null ? null : new FcnRcdValue(d, l, false).normalize(); }
     if (v instanceof SetEnumValue) { Value[] l = sorted(((SetEnumValue) v).elems.toArray(), t); if (l == null) return null; SetEnumValue s = (SetEnumValue) new SetEnumValue(l, false).normalize(); return hides(l, s) ? null : s; }
     return null;
   }
@@ -859,12 +859,15 @@ final class Questions {
    * Whether a set in a value loses a member when somebody sorts it, because an equal one was written in another way: see `hides`. TLC sorts a value of a state only for the fingerprint. Constraints look at the state before that, so do invariants if it is outside of the constraints, and
    * so does the rest of the action. All of them still find both members, and TLC can fail for one of the two and not for the other one. So whoever sorts a value before it has a number has to ask here first.
    */
-  static boolean loses(Value v) {
-    if (Compiler.plain(v)) return false; if (v instanceof SetEnumValue) { Value[] l = ((SetEnumValue) v).elems.toArray(); return loses(l) || !v.isNormalized() && hides(l, (SetEnumValue) new SetEnumValue(l.clone(), false).normalize()); }
-    if (v instanceof TupleValue) return loses(((TupleValue) v).elems); if (v instanceof RecordValue) return loses(((RecordValue) v).values); if (v instanceof FcnRcdValue) return loses(((FcnRcdValue) v).values) || ((FcnRcdValue) v).domain != null && loses(((FcnRcdValue) v).domain);
-    return v instanceof FcnLambdaValue && ((FcnLambdaValue) v).fcnRcd != null ? loses(((FcnLambdaValue) v).fcnRcd) : loses(tlc2.value.impl.Filled.parts(v));
+  static boolean loses(Value v) { return loses(v, null); }
+  /** `t`: each of the sets of its states is looked at once. */
+  static boolean loses(Value v, Terms t) { if (t == null || !t.own(v)) return loses1(v, t); Boolean r = t.lost.get(v); if (r == null) t.lost.put(v, r = loses1(v, t)); return r; }
+  private static boolean loses1(Value v, Terms t) {
+    if (Compiler.plain(v)) return false; if (v instanceof SetEnumValue) { Value[] l = ((SetEnumValue) v).elems.toArray(); return loses(l, t) || !v.isNormalized() && hides(l, (SetEnumValue) new SetEnumValue(l.clone(), false).normalize()); }
+    if (v instanceof TupleValue) return loses(((TupleValue) v).elems, t); if (v instanceof RecordValue) return loses(((RecordValue) v).values, t); if (v instanceof FcnRcdValue) return loses(((FcnRcdValue) v).values, t) || ((FcnRcdValue) v).domain != null && loses(((FcnRcdValue) v).domain, t);
+    return v instanceof FcnLambdaValue && ((FcnLambdaValue) v).fcnRcd != null ? loses(((FcnLambdaValue) v).fcnRcd, t) : loses(tlc2.value.impl.Filled.parts(v), t);
   }
-  private static boolean loses(Value[] l) { for (Value x : l) if (loses(x)) return true; return false; }
+  private static boolean loses(Value[] l, Terms t) { for (Value x : l) if (loses(x, t)) return true; return false; }
   /** Whether two sorted values that are equal were also written in the same way: they are printed and listed alike. */
   static boolean written(Value a, Value b) {
     if (a == b) return true;
@@ -884,10 +887,11 @@ final class Questions {
     return true;
   }
   /** Asks if sets of a UNION that TLC does not list have equal members that are not the same, wherever it is in `v`: the first one stays, but the order of the sets is not known here, see `once`. */
-  private static void unions(Value v) {
-    if (v instanceof SetCupValue) { unions(((SetCupValue) v).set1); unions(((SetCupValue) v).set2); } else if (v instanceof SetCapValue) { unions(((SetCapValue) v).set1); unions(((SetCapValue) v).set2); } else if (v instanceof SetDiffValue) unions(((SetDiffValue) v).set1); else if (v instanceof SetPredValue) unions(((SetPredValue) v).inVal);
+  private static void unions(Value v, Terms t) {
+    if (t != null && t.own(v)) return;
+    if (v instanceof SetCupValue) { unions(((SetCupValue) v).set1, t); unions(((SetCupValue) v).set2, t); } else if (v instanceof SetCapValue) { unions(((SetCapValue) v).set1, t); unions(((SetCapValue) v).set2, t); } else if (v instanceof SetDiffValue) unions(((SetDiffValue) v).set1, t); else if (v instanceof SetPredValue) unions(((SetPredValue) v).inVal, t);
     if (!(v instanceof UnionValue) || !(((UnionValue) v).set instanceof SetEnumValue)) return; ValueVec l = new ValueVec();
-    for (Value x : ((SetEnumValue) ((UnionValue) v).set).elems.toArray()) { if (x instanceof IntervalValue || !(x instanceof Enumerable)) continue; unions(x); ValueEnumeration n = ((Enumerable) x).elements(); Value y; while ((y = n.nextElement()) != null) { if (Shape.atom(y) != 0) break; if (l.size() > 1 << 17) throw no("a large union"); l.addElement(whole(y, null)); } }
+    for (Value x : ((SetEnumValue) ((UnionValue) v).set).elems.toArray()) { if (x instanceof IntervalValue || !(x instanceof Enumerable)) continue; unions(x, t); ValueEnumeration n = ((Enumerable) x).elements(); Value y; while ((y = n.nextElement()) != null) { if (Shape.atom(y) != 0) break; if (l.size() > 1 << 17) throw no("a large union"); l.addElement(whole(y, null)); } }
     if (l.size() > 1 && hides(l.toArray(), (SetEnumValue) new SetEnumValue(l.toArray(), false).normalize())) throw no("equal members of a union that are not the same");
   }
   /** Whether it has very many members that TLC makes one by one: the subsets of a set of more than 12, for example. */
@@ -898,8 +902,10 @@ final class Questions {
   /** The same for a filter, for \cap and for \: to find their members, TLC goes through the first set in them. */
   static boolean long_(Value v) { while (v instanceof SetPredValue || v instanceof SetCapValue || v instanceof SetDiffValue) v = tlc2.value.impl.Filled.parts(v)[0]; return many(v); }
   /** A set as a list for loops over it. Nobody else gets it, so TLC may have it in any form, and it can be long. */
-  static Value list(Value v) {
-    if (v instanceof IntervalValue && !Shape.wide(v)) return v; if (Compiler.plain(v) && v instanceof SetEnumValue) return v; if (!(v instanceof Enumerable)) return null; unions(v);
+  static Value list(Value v) { return list(v, null); }
+  /** `t`: the sets of its states may be in it. They have lists. */
+  static Value list(Value v, Terms t) {
+    if (v instanceof IntervalValue && !Shape.wide(v)) return v; if (Compiler.plain(v) && v instanceof SetEnumValue) return v; if (!(v instanceof Enumerable)) return null; unions(v, t);
     ValueVec l = new ValueVec(); ValueEnumeration n = ((Enumerable) v).elements(Enumerable.Ordering.NORMALIZED); Value a = null, b;
     while ((b = n.nextElement()) != null) { if (l.size() == 1 << 17) return null; b = whole(b, null); if (a != null && a.compareTo(b) >= 0) { if (a.equals(b)) continue; return null; } l.addElement(a = b); }
     return new SetEnumValue(l, true);

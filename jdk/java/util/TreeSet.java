@@ -9,7 +9,8 @@ public class TreeSet<E> extends AbstractSet<E> implements NavigableSet<E>, Clone
   public TreeSet(Collection<? extends E> c) { m = new TreeMap<>(); addAll(c); }
   public TreeSet(SortedSet<E> s) { m = new TreeMap<>(s.comparator()); addAll(s); }
   public boolean addAll(Collection<? extends E> c) {
-    if (m.isEmpty() && c instanceof SortedSet && !c.isEmpty() && m instanceof TreeMap && Objects.equals(((SortedSet<?>) c).comparator(), m.comparator())) { ((TreeMap<E, Object>) m).names(c); return true; }
+    // An empty set asks every collection for its size first, as in Java.
+    if (m.isEmpty() && c.size() > 0 && c instanceof SortedSet && m instanceof TreeMap && Objects.equals(((SortedSet<?>) c).comparator(), m.comparator())) { ((TreeMap<E, Object>) m).names(c); return true; }
     return super.addAll(c);
   }
   public Comparator<? super E> comparator() { return m.comparator(); }

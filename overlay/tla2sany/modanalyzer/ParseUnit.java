@@ -68,6 +68,8 @@ public class ParseUnit {
     // parse tree for a ParseUnit
   private long               parseStamp = 0;         
     // time stamp of the source file last parsed.
+  /** sTLA+: the word `algorithm` is nowhere in the file, so there is no PlusCal in it. The parser has seen that, and nobody has to read the file once more. */
+  public boolean withoutAlgorithm;
   private ModulePointer      rootModule = null;      
     // The ModulePointer for the top level module of this ParseUnit 
   private String             rootModuleName;         
@@ -315,6 +317,7 @@ public class ParseUnit {
             // Here is the one true REAL call to the parseTree.parse() for a file;
             // The root node of the parse tree is left in parseTree.
             parseSuccess = parseTree.parse();
+            withoutAlgorithm = ((tla2sany.parser.TLAplusParser) parseTree).withoutAlgorithm(); // sTLA+
 
             // set the parse time stamp
             parseStamp = System.currentTimeMillis();

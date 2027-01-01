@@ -542,9 +542,9 @@ public class RecordValue extends Value implements FunctionValue {
    * If the fields are not sorted yet, another worker may be doing that now, so then it takes TLC's lock.
    */
   public final Value select(final UniqueString name, final tlc2.tool.impl.Expr at) {
-    if (!this.isNorm && TLCGlobals.getNumWorkers() != 1) return this.lookup(name);
+    if (!this.isNorm && !TLCGlobals.alone()) return this.lookup(name);
     final UniqueString[] l = this.names; final int k = at.place; if (k < this.names.length && (l[k] == name || name.equals(l[k]))) return this.values[k]; // if there is no list, Java's text says so with the name of TLC's field
-    for (int i = 0; i < l.length; i++) if (name.equals(l[i])) { if (k == 0 || k != tlc2.tool.impl.Expr.NOWHERE && TLCGlobals.getNumWorkers() == 1) at.place = i; return this.values[i]; }
+    for (int i = 0; i < l.length; i++) if (name.equals(l[i])) { if (k == 0 || k != tlc2.tool.impl.Expr.NOWHERE && TLCGlobals.alone()) at.place = i; return this.values[i]; }
     return null;
   }
 
@@ -650,9 +650,15 @@ public class RecordValue extends Value implements FunctionValue {
     }
   }
 
+  /** sTLA+: for tests, see `Slowly`. */
+  private final boolean slowly() { if (this.values.length != this.names.length || !Slowly.once(this.names)) return false; final RecordValue r = new RecordValue(this.names.clone(), this.values.clone(), false); r.sort1(); Slowly.moves(this.names, r.names, this.values, r.values); return true; }
   private final void sort() {
         int len = this.names.length;
-        if (!Foreign.any && this.values != null && this.values.length >= len && (len == 0 || this.names[0] != null)) { int in = 1; while (in < len && this.names[in - 1].compareTo(this.names[in]) < 0) in++; if (in >= len) return; } // sTLA+: they are in order already. If a name or a value is missing, TLC fails while it sorts
+        if (!Foreign.any && this.values != null && this.values.length >= len && (len == 0 || this.names[0] != null)) { int in = 1; while (in < len && this.names[in - 1].compareTo(this.names[in]) < 0) in++; if (in >= len) return; if (Slowly.ON && this.slowly()) return; } // sTLA+: they are in order already. If a name or a value is missing, TLC fails while it sorts
+        this.sort1();
+  }
+  private final void sort1() {
+        int len = this.names.length;
         for (int i = 1; i < len; i++) {
           int cmp = this.names[0].compareTo(this.names[i]);
           if (cmp == 0) {

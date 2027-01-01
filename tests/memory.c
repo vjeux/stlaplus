@@ -26,6 +26,17 @@ static void check(void (*copy)(size_t, size_t, size_t), size_t size, size_t to, 
   if (memcmp(want + low, heap + low, high - low)) { printf("wrong: size %zu to %zu from %zu n %zu\n", size, to, from, n); exit(1); }
 }
 
+/// UTF-8 after table 3-7 of the Unicode standard: which bytes may follow which. What can't go on is one U+FFFD.
+static size_t plain(const unsigned char *b, size_t n, uint16_t *a) {
+  static const unsigned char row[9][6] = {{0xc2, 0xdf, 0x80, 0xbf, 1}, {0xe0, 0xe0, 0xa0, 0xbf, 2}, {0xe1, 0xec, 0x80, 0xbf, 2}, {0xed, 0xed, 0x80, 0xbf, 2}, {0xee, 0xef, 0x80, 0xbf, 2}, {0xf0, 0xf0, 0x90, 0xbf, 3}, {0xf1, 0xf3, 0x80, 0xbf, 3}, {0xf4, 0xf4, 0x80, 0x8f, 3}};
+  size_t at = 0;
+  for (size_t i = 0; i < n; ) {
+    unsigned char c = b[i++]; if (c < 128) { a[at++] = c; continue; } const unsigned char *r = 0; for (int k = 0; k < 8; k++) if (c >= row[k][0] && c <= row[k][1]) r = row[k]; if (!r) { a[at++] = 0xfffd; continue; }
+    uint32_t v = c & (r[4] == 1 ? 31 : r[4] == 2 ? 15 : 7); int k = 0; while (k < r[4] && i < n && b[i] >= (k ? 0x80 : r[2]) && b[i] <= (k ? 0xbf : r[3])) { v = v * 64 + b[i++] % 64; k++; }
+    if (k < r[4] || v / 0x800 == 0x1b) a[at++] = 0xfffd; else if (v < 0x10000) a[at++] = (uint16_t) v; else { a[at++] = (uint16_t) (0xd7c0 + v / 1024); a[at++] = (uint16_t) (0xdc00 + v % 1024); }
+  }
+  return at;
+}
 int main(void) {
   if (stla_reserve((size_t) 1 << 36, ROOM) || stla_commit(ROOM, 1)) { puts("no memory"); return 1; }
   void (*copies[])(size_t, size_t, size_t) = {stla_copy8, stla_copy16, stla_copy32};
@@ -55,5 +66,30 @@ int main(void) {
       count++;
       if (memcmp(want, heap, 500)) { printf("wrong: put %zu %u\n", at, v); return 1; }
     }
+  // UTF-8, right and broken, from all places in a word, and with any room for the chars.
+  static uint16_t out[2000];
+  for (int k = 0; k < 600000; k++) {
+    size_t n = next() % (k % 50 ? 70 : 600), from = 64 + next() % 8, to = 1000 + next() % 4; int kind = (int) (next() % 5);
+    for (size_t i = 0; i < n; ) {
+      uint32_t c = kind == 0 || (kind < 3 && next() % 30) ? next() % 128 : kind == 3 ? next() % 256 : next() % 3 == 0 ? next() % 0x800 : next() % 3 == 0 ? 0xd000 + next() % 0x1000 : next() % 0x110000; unsigned char e[4]; size_t m = 1;
+      if (kind == 3 || c < 128) e[0] = (unsigned char) c; else if (c < 0x800) { m = 2; e[0] = (unsigned char) (0xc0 | c >> 6); } else if (c < 0x10000) { m = 3; e[0] = (unsigned char) (0xe0 | c >> 12); } else { m = 4; e[0] = (unsigned char) (0xf0 | c >> 18); }
+      for (size_t q = 1; q < m; q++) e[q] = (unsigned char) (0x80 | (c >> 6 * (m - 1 - q) & 63)); if (kind == 4 && next() % 9 == 0) e[next() % m] = (unsigned char) next();
+      for (size_t q = 0; q < m && i < n; q++) heap[from + i++] = (char) e[q];
+    }
+    size_t all = plain((const unsigned char *) heap + from, n, out), most = next() % 3 ? all : next() % (all + 1), made = most; if (made && made < all && out[made - 1] >= 0xd800 && out[made - 1] < 0xdc00) made--;
+    uint16_t *a = (uint16_t *) heap + to; for (size_t i = 0; i < all + 20; i++) a[i] = 0x1234; count += 2;
+    if (stla_utf8_size(from, n) != all) { printf("wrong: how many chars %zu bytes are\n", n); return 1; }
+    if (stla_utf8(to, most, from, n) != made || memcmp(a, out, made * 2)) { printf("wrong: the chars of %zu bytes\n", n); return 1; }
+    for (size_t i = made; i < all + 20; i++) if (a[i] != 0x1234) { printf("wrong: a char behind the %zu of %zu bytes\n", made, n); return 1; }
+  }
+  // A few chars in others, made from few letters, so that they nearly stand there again and again.
+  for (int k = 0; k < 400000; k++) {
+    uint16_t *v = (uint16_t *) heap + 100 + next() % 8, *w = (uint16_t *) heap + 1000 + next() % 8; size_t n = next() % 90, m = 1 + next() % 12, from = next() % (n + 1); uint16_t few = 2 + next() % 3, high = next() % 4 ? 0 : 0x6100;
+    for (size_t i = 0; i < 120; i++) v[i] = (uint16_t) ('a' + next() % few + (next() % 9 ? 0 : high)); for (size_t i = 0; i < m; i++) w[i] = (uint16_t) ('a' + next() % few);
+    if (m <= n && next() % 3 == 0) memcpy(w, v + next() % (n - m + 1), m * 2);
+    size_t is = n; for (size_t i = from; i + m <= n; i++) if (!memcmp(v + i, w, m * 2)) { is = i; break; }
+    size_t got = stla_index((size_t) (v - (uint16_t *) heap), n, (size_t) (w - (uint16_t *) heap), m, from); count++;
+    if (got != is) { printf("wrong: index n %zu m %zu from %zu: %zu and not %zu\n", n, m, from, got, is); return 1; }
+  }
   printf("%llu checks, all right\n", (unsigned long long) count);
 }

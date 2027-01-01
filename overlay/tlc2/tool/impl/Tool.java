@@ -297,7 +297,7 @@ public abstract class Tool
    * sTLA+: how many expressions were worked out, if there is one worker, see `stla.spec.Few`; and how many there may be until all initial states are there. For each expression only `left` goes down, until somebody has to look: the number of all of them is `sum - left`.
    * With several workers nobody counts here until `Turns` wants it, see `tells`. They may have the same tool, so `left` never gets above 0 then: each expression of each of them comes to `over`, whoever has written what in between.
    */
-  private long sum, most = Long.MAX_VALUE; private int left; private boolean counts = TLCGlobals.getNumWorkers() == 1;
+  private long sum, most = Long.MAX_VALUE; private int left; private boolean counts = TLCGlobals.alone();
   public final long work() { return this.sum - this.left; }
   /** sTLA+: for `Answers`: whether expressions are counted now; and counts so many for an answer that is there already, as if it had been worked out. False if somebody has to look at the number on the way. */
   final boolean counted() { return this.counts; }
@@ -357,7 +357,7 @@ public abstract class Tool
   @Jump private final Value path(final Expr e, final Context c) { final Object n = e.also; if (n != null) return this.field(e, c.near(n)); final Forms.Path p = (Forms.Path) e.known; return p == null ? null : this.fields(p, c.near(p.name)); }
   private final Value partOf(final Expr e, final Context c) { final Forms.Path p = (Forms.Path) e.known; return p == null ? null : this.fields(p, p.base.way == Forms.ENTRY ? this.entry(p.base, c) : this.entry2(p.base, c)); }
   /** Whether the nodes write down where a field was in the last record, and whether a record that isn't sorted can be read without a lock. With an operator of the user's nobody does: it can give a record that has a field twice, and TLC takes the first one. That is known before anything is worked out, so nobody asks for it at each r.f, see `Expr.NOWHERE`. */
-  private static boolean alone() { return TLCGlobals.getNumWorkers() == 1 && !tlc2.value.impl.Claims.brings; }
+  private static boolean alone() { return TLCGlobals.alone() && !tlc2.value.impl.Claims.brings; }
   private final Value field(final Expr e, final Value v) {
     if (!(v instanceof RecordValue)) return null; final RecordValue r = (RecordValue) v; if (!this.only && !r.isNormalized()) return null; final int had = e.place, k = r.place(e.field, had); if (k < 0) return null; if (k != had && (this.only || had == 0)) e.place = k; return r.values[k];
   }

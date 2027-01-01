@@ -308,7 +308,7 @@ public final class Shape {
       case STR: if (!(v instanceof StringValue) || kept.wide(((StringValue) v).val)) return false; r[at[0]++] = kept.add(((StringValue) v).val); return true;
       case MOD: if (atom(v) != type) return false; r[at[0]++] = ((ModelValue) v).index; return true;
       case HELD: r[at[0]++] = kept.add(v); return true;
-      case ANY: try { r[at[0]++] = kept.terms.kept(v); return true; } catch (Code.Ask e) { return false; }
+      case ANY: try { r[at[0]++] = kept.terms.given(v); return true; } catch (Code.Ask e) { return false; }
       case ONE: try { int k = kept.terms.lists.of(list).place(kept.terms.of(v)); if (k < 0) return false; r[at[0]++] = k; return true; } catch (Code.Ask e) { return false; }
       case RANGE: if (!(v instanceof IntervalValue)) return false; { IntervalValue i = (IntervalValue) v; if ((long) i.high - i.low >= Integer.MAX_VALUE) throw new Code.Ask("an interval that TLC finds too long"); boolean none = i.low > i.high; r[at[0]++] = none ? 1 : i.low; r[at[0]++] = none ? 0 : i.high; return true; }
       case SETS: try {

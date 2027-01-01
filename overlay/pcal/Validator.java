@@ -69,6 +69,9 @@ public class Validator {
 		// sTLA+: most modules have no PlusCal, and that can be seen in the bytes of the file. These words have only ASCII letters, so they are in the text exactly if they are in the bytes.
 		// TLC asks for the place of the module before that. With it the class `Location` begins and makes a name, and the numbers of names decide in which order a set of strings is printed.
 		parseUnit.getParseTree().getLocation();
+		if (parseUnit.withoutAlgorithm) {
+			return setOf(ValidationResult.NO_PLUSCAL_EXISTS); // the parser has looked already, and nobody reads the file for that again
+		}
 		final byte[] text = inputStream.readAllBytes();
 		if (!has(text, PcalParams.BeginAlg.substring(2))) {
 			return setOf(ValidationResult.NO_PLUSCAL_EXISTS);

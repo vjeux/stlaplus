@@ -238,7 +238,11 @@ size_t stla_about(int what, char *b, size_t n) {
   if (what == 2) snprintf(b, n, "x86_64");
 #endif
   if (what == 4 || what == 5) {
-    char t[8192]; struct passwd p, *r = 0; const char *s = !getpwuid_r(getuid(), &p, t, sizeof t, &r) && r ? what == 4 ? p.pw_dir : p.pw_name : 0;
+    // The program asks for both at its start, before there is another thread.
+    static char t[8192]; static struct passwd p, *r; static int asked;
+    if (!asked && getpwuid_r(getuid(), &p, t, sizeof t, &r)) r = 0;
+    asked = 1;
+    const char *s = r ? what == 4 ? p.pw_dir : p.pw_name : 0;
     if (what == 4 && (!s || strlen(s) < 2)) s = getenv("HOME");
     snprintf(b, n, "%s", s && *s ? s : "?");
   }

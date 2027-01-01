@@ -10214,6 +10214,9 @@ SyntaxTreeNode tn;
   private boolean jj_rescan = false;
   private int jj_gc = 0;
 
+  /** sTLA+: whether everything was read and the word `algorithm` is nowhere in it. */
+  public final boolean withoutAlgorithm() { return jj_input_stream.algorithm < 0; }
+
   public TLAplusParser(java.io.InputStream stream) {
      this(stream, null);
   }

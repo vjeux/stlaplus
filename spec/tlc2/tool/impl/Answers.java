@@ -27,7 +27,7 @@ public final class Answers {
   @Apart private void swap(final int p) { final Answer k = this.all[p]; final int h = this.at[p]; this.all[p] = this.all[p + 1]; this.at[p] = this.at[p + 1]; this.all[p + 1] = k; this.at[p + 1] = h; }
   /** How many parts somebody compares, or looks at if a value can still change. */ private static final int PARTS = 64;
   private static final class Answer { /** The body of a definition, or what a loop reads. */ Object of; Value a, b, c, v; int hash, control, then, cost; long was; UniqueString[] names; Value[] values; }
-  /** The collector can empty it whenever something is made: whoever takes an answer out keeps it in a local variable. */ private final Answer[] all = new Answer[MASK + LOOPS + 2]; private final Thread of; private Answers(final Thread t) { of = t; }
+  /** The collector can empty it whenever something is made: whoever takes an answer out keeps it in a local variable. */ private final Answer[] all = new Answer[MASK + LOOPS + 2]; private final Thread of; /** Whether there is one worker, so that nobody sorts a value while this thread reads it. */ private final boolean alone = tlc2.TLCGlobals.alone(); private Answers(final Thread t) { of = t; }
   /** The number of the question whose answer has this place. So whoever finds another one there doesn't have to look at the answer, which can lie anywhere in the memory. */ private final int[] at = new int[MASK + LOOPS + 2];
   private static Answers made(final Thread t) { final Answers x = new Answers(t); return stla.Memory.soft(x.all) ? x : null; }
 
@@ -74,14 +74,18 @@ public final class Answers {
   }
   @Apart private static Value begins(final Tool t, final Reads r, final Context c, final Moment m) { return room(t, r.asked, m) ? of(t, r, c, m) : Loops.work(t, r, c, m); }
 
-  private boolean ordered(final UniqueString[] n) {
-    final int k = System.identityHashCode(n) >>> 1 & 63; if (this.ordered[k] == n) return true; for (int i = 1; i < n.length; i++) if (n[i - 1].compareTo(n[i]) >= 0) return false; this.ordered[k] = n; return true;
+  private boolean ordered(final RecordValue r) {
+    final UniqueString[] n = r.names; final int k = System.identityHashCode(n) >>> 1 & 63; if (this.ordered[k] == n) return true;
+    if (!order(n) || !this.alone && !finished(r, n)) return false; this.ordered[k] = n; return true;
   }
+  /** Another worker can be sorting it at this moment: then the names can stand in order already, and the values not yet. Whoever sorts has the lock, so nobody is in the middle of it here. And if the names stand in order now, nobody ever moves them, and nobody needs the lock for this list again. */
+  @Apart private static boolean finished(final RecordValue r, final UniqueString[] n) { synchronized (r) { return order(n); } }
+  private static boolean order(final UniqueString[] n) { for (int i = 1; i < n.length; i++) if (n[i - 1].compareTo(n[i]) >= 0) return false; return true; }
   /** Puts a value into the question. False if it can't be part of one. */
   private boolean ask(final Value v) {
     if (v instanceof IntValue || v instanceof StringValue || v instanceof BoolValue) { this.hash = (this.hash ^ Itself.key(v)) * MIX; return true; }
     if ((this.codes >>> 60) != 0) return false; if (Itself.settled(v)) { this.codes = this.codes << 2 | 1; this.hash = (this.hash ^ Itself.key(v)) * MIX; return true; } final Value[] l;
-    if (v instanceof RecordValue) { final RecordValue r = (RecordValue) v; if (r.isNormalized()) this.codes = this.codes << 2 | 3; else { if (!this.ordered(r.names)) return false; this.codes = this.codes << 2 | 2; this.open[this.opens++] = r; } l = r.values; } else if (v instanceof TupleValue) { this.codes = this.codes << 2 | 3; l = ((TupleValue) v).elems; } else return false;
+    if (v instanceof RecordValue) { final RecordValue r = (RecordValue) v; if (r.isNormalized()) this.codes = this.codes << 2 | 3; else { if (!this.ordered(r)) return false; this.codes = this.codes << 2 | 2; this.open[this.opens++] = r; } l = r.values; } else if (v instanceof TupleValue) { this.codes = this.codes << 2 | 3; l = ((TupleValue) v).elems; } else return false;
     if ((this.left -= l.length) < 0) return false; this.hash = (this.hash ^ l.length + 5000) * MIX; for (final Value x : l) if (!this.ask(x)) return false; return true;
   }
   /** Whether the records that nobody has sorted yet are all different objects: if one of them stands at two places, it gets sorted at both at once. */
@@ -95,8 +99,8 @@ public final class Answers {
   }
   /** Works it out: a loop if there is an `r`, else the body of a definition. */
   @Here private static Value work(final Tool t, final Expr e, final Reads r, final Context c, final Moment m) { return r != null ? Loops.work(t, r, c, m) : t.go(e, c, m); }
-  /** The same for both: `n` values, and who has asked. */
-  @Apart private Value asked(final Tool t, final Expr e, final Reads r, final Object of, final int at, final int n, final Value a, final Value b, final Value d, final Context c, final Moment m) {
+  /** The same for both: `n` values, and who has asked. It stands in both of them: a question for a definition is often asked some million times per second, and a call with so many values costs more than the comparison. */
+  @Here private Value asked(final Tool t, final Expr e, final Reads r, final Object of, final int at, final int n, final Value a, final Value b, final Value d, final Context c, final Moment m) {
     this.left = PARTS; this.opens = 0; this.codes = 0; this.hash = at ^ m.control << 24; if (n > 0 && !this.ask(a) || n > 1 && !this.ask(b) || n > 2 && !this.ask(d)) { for (int i = 0; i < this.opens; i++) this.open[i] = null; this.counts(at, -MISSED); return work(t, e, r, c, m); }
     int h = this.hash; h ^= h >>> 15; h *= MIX; h ^= h >>> 13; final long was = this.codes; final int opens = this.opens; final int p = place(h, r); if (this.at[p] != h && this.at[p + 1] == h) this.swap(p); final Answer k = this.at[p] == h ? this.all[p] : null;
     if (k != null && k.hash == h && k.of == of && k.control == m.control && k.was == was) {
@@ -117,7 +121,7 @@ public final class Answers {
   @Apart private Value keeps(final Tool t, final Expr e, final Reads r, final Object of, final Value a, final Value b, final Value d, final Context c, final Moment m, final int h, final long was, final RecordValue[] open) {
     final int w = tlc2.output.MP.warned; final long before = t.work(); final Value v = work(t, e, r, c, m); if (w != tlc2.output.MP.warned) return v; final long cost = t.counted() ? t.work() - before : -1; UniqueString[] names = null; Value[] values = null;
     if (!Itself.settled(v)) {
-      if (!(v instanceof RecordValue) || v.isNormalized()) return v; final RecordValue q = (RecordValue) v; names = q.names; values = q.values; if (!this.ordered(names)) return v; for (final Value y : values) if (!Itself.settled(y)) return v; if (open != null) for (final RecordValue p : open) if (p == v || p.values == values) return v;
+      if (!(v instanceof RecordValue) || v.isNormalized()) return v; final RecordValue q = (RecordValue) v; names = q.names; values = q.values; if (!this.ordered(q)) return v; for (final Value y : values) if (!Itself.settled(y)) return v; if (open != null) for (final RecordValue p : open) if (p == v || p.values == values) return v;
     }
     int then = 0; if (open != null) { for (int i = 0; i < open.length; i++) if (open[i].isNormalized()) then |= 1 << i; if (then != 0 && (!t.only || !apart(open, open.length))) return v; }
     final int p = place(h, r); this.swap(p); Answer k = this.all[p]; if (k == null) this.all[p] = k = new Answer(); /* the older one of the two goes */ k.of = of; k.a = a; k.b = b; k.c = d; k.v = names == null ? v : null; k.names = names; k.values = values;

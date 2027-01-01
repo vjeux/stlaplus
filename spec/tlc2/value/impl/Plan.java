@@ -45,7 +45,8 @@ public final class Plan {
     if (t != null ? t.whole != 0 || t.plain : q != null ? q.whole != 0 || q.plain : s != null ? s.whole != 0 || s.plain : f != null && (f.whole != 0 || f.plain)) return null;
     if (t == null && q == null && s == null && f == null) { other = true; return null; }
     Part p = had.get(v); if (p != null) { if (p.number < 0) p.number = several++; return p; } if (++deep > DEEP) { other = true; return null; }
-    boolean sorted = v.isNormalized(); Value[] l = t != null ? t.elems.clone() : q != null ? q.values.clone() : s != null ? s.elems.toArray() : f.values.clone(), d = f == null || f.domain == null ? null : f.domain.clone(); Part[] of = parts(l), its = d == null ? null : parts(d); deep--; if (other) return null;
+    if (q != null) q = q.snapshot(); if (f != null) f = f.snapshot(); // another worker can have a part of it, too, and be sorting it now: then this is a copy from before or after that
+    boolean sorted = q != null ? q.isNormalized() : f != null ? f.isNormalized() : v.isNormalized(); Value[] l = t != null ? t.elems.clone() : q != null ? q.values.clone() : s != null ? s.elems.toArray() : f.values.clone(), d = f == null || f.domain == null ? null : f.domain.clone(); Part[] of = parts(l), its = d == null ? null : parts(d); deep--; if (other) return null;
     if (of == null && its == null && (t != null || sorted)) { Itself.clear(v); return null; }
     if (--left < 0) { other = true; return null; }
     had.put(v, p = new Part(t != null ? TUPLE : q != null ? RECORD : s != null ? SET : FUNCTION, sorted, q == null ? null : q.names.clone(), f == null ? null : f.intv, l, d, of, its)); return p;

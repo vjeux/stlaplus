@@ -8,7 +8,7 @@ public class Vector<E> extends AbstractList<E> implements List<E>, RandomAccess,
   public Vector() { this(10); }
   public Vector(int cap) { this(cap, 0); }
   public Vector(int cap, int inc) { if (cap < 0) throw new IllegalArgumentException("Illegal Capacity: " + cap); elementData = new Object[cap]; capacityIncrement = inc; }
-  public Vector(Collection<? extends E> c) { elementData = Arrays.copyOf(c.toArray(), c.size(), Object[].class); elementCount = elementData.length; }
+  public Vector(Collection<? extends E> c) { Object[] a = c.toArray(); elementCount = a.length; elementData = Arrays.copyOf(a, elementCount, Object[].class); }
 
   private void room(int need) {
     int k = elementData.length;

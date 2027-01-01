@@ -1,6 +1,8 @@
 ---- MODULE OwnSetInAProperty ----
 EXTENDS Integers, FiniteSets, OwnSets
 \* java: OwnSets
+\* Once three seconds are over, TLC checks the property in between, and with nearly all states it finds the behavior there, with another trace.
+\* options: -lncheck final
 \* The class is the user's own and extends one of TLC's values. The code took such a value for one of TLC's.
 \* Here a temporal property asks it: the behavior that breaks it was not found.
 VARIABLES x, n, k

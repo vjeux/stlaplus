@@ -41,7 +41,12 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
   public boolean remove(Object o) { return removeFirstOccurrence(o); }
   public boolean removeFirstOccurrence(Object o) { for (Node<E> x = first; x != null; x = x.next) if (Objects.equals(o, x.item)) { unlink(x); return true; } return false; }
   public boolean removeLastOccurrence(Object o) { for (Node<E> x = last; x != null; x = x.prev) if (Objects.equals(o, x.item)) { unlink(x); return true; } return false; }
-  public boolean addAll(Collection<? extends E> c) { for (Object e : c.toArray()) { @SuppressWarnings("unchecked") E x = (E) e; before(null, x); } return c.size() > 0; }
+  public boolean addAll(Collection<? extends E> c) { return addAll(n, c); }
+  /** The array comes first: the other list can be this one. */
+  @SuppressWarnings("unchecked") public boolean addAll(int i, Collection<? extends E> c) {
+    if (i < 0 || i > n) throw new IndexOutOfBoundsException("Index: " + i + ", Size: " + n);
+    Object[] a = c.toArray(); int k = a.length; Node<E> at = i == n ? null : node(i); for (int j = 0; j < k; j++) before(at, (E) a[j]); return k > 0;
+  }
   public void clear() { first = last = null; n = 0; modCount++; }
   public E get(int i) { check(i); return node(i).item; }
   public E set(int i, E element) { check(i); Node<E> x = node(i); E o = x.item; x.item = element; return o; }

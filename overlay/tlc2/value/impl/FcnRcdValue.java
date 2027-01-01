@@ -742,11 +742,17 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
     }
   }
 
+  /** sTLA+: for tests, see `Slowly`. If TLC can't compare two of them, or if two are the same, it fails in the middle. */
+  private final boolean slowly() { if (this.values.length != this.domain.length) return false; final FcnRcdValue f = new FcnRcdValue(this.domain.clone(), this.values.clone(), false); try { f.sort1(); } catch (RuntimeException | StackOverflowError e) { return false; } Slowly.moves(this.domain, f.domain, this.values, f.values); return true; }
   private final void sort() {
         // Assert.check(this.domain != null)
         int dlen = this.domain.length;
         if (Mixed.apart) Filled.sorts(this.domain, dlen); // sTLA+
-        if (!Foreign.any && this.values != null && this.values.length >= dlen && Among.ordered(this.domain, dlen)) return; // sTLA+: if a value is missing, TLC fails while it sorts, each time that somebody asks. An operator of the user's can make such a function, and ask it itself
+        if (!Foreign.any && this.values != null && this.values.length >= dlen && Among.ordered(this.domain, dlen)) return; if (Slowly.ON && !Foreign.any && this.values != null && this.slowly()) return; // sTLA+: if a value is missing, TLC fails while it sorts, each time that somebody asks. An operator of the user's can make such a function, and ask it itself
+        this.sort1();
+  }
+  private final void sort1() {
+        int dlen = this.domain.length;
         for (int i = 1; i < dlen; i++) {
           int cmp = (this.domain[0] != null ? Among.order(this.domain[0], this.domain[i]) : this.domain[0].compareTo(this.domain[i])); // sTLA+: the same
           if (cmp == 0) {

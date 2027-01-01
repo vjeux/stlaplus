@@ -174,56 +174,15 @@ pub fn Native.grow(v: CharArr, n: i32, size: i32, vm: VM, mut th: Th) -> CharArr
     Str.null
 }
 
-/// Whether all of these bytes are below 128.
-@overflow(wrap) fn VM.ascii(vm: VM, b: u32, off: u32, n: u32) -> bool {
-    let i: u32 = 0
-    while i < n && ((off + i) & 3) != 0 { if vm.byteAt(b, off + i) < 0i8 { return false }; i += 1 }
-    while i + 4 <= n { if (vm.ld(b + 2 + ((off + i) >> 2)) & 0x80808080) != 0 { return false }; i += 4 }
-    while i < n { if vm.byteAt(b, off + i) < 0i8 { return false }; i += 1 }
-    true
-}
-/// Such bytes as the chars of a new array, which nobody else knows yet: two of them in each word.
-@overflow(wrap) fn VM.widen(vm: VM, b: u32, off: u32, r: u32, n: u32) {
-    let i: u32 = 0
-    while i + 2 <= n { vm.st(r + 2 + (i >> 1), vm.byteAt(b, off + i).to_u32() | (vm.byteAt(b, off + i + 1).to_u32() << 16)); i += 2 }
-    if i < n { vm.st(r + 2 + (i >> 1), vm.byteAt(b, off + i).to_u32()) }
-}
-/// Decodes UTF-8 the way Java does: a broken sequence gives one U+FFFD for each part that cannot go on.
+/// Decodes UTF-8 the way Java does: once to find out how long the result is, and once to write it.
 @overflow(wrap) pub fn Native.decode(b: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) -> CharArr needs { Os } fails { Ex } {
-    // Nearly all texts have only ASCII letters. Then it is known how long the result is.
-    if vm.ascii(b.r, off.to_u32(), n.to_u32()) {
-        let r = CharArr.new(n, vm, mut th)?
-        vm.widen(b.r, off.to_u32(), r.r, n.to_u32())
-        return r
-    }
-    let out: Vec<u16> = Vec.with_capacity(n.to_u64())
-    let i = off.to_u32()
-    let end = i + n.to_u32()
-    while i < end {
-        let c = vm.byteAt(b.r, i).to_u32() & 0xff
-        i += 1
-        if c < 0x80 { out.push(c.to_u16()); continue }
-        let more: u32 = if c >= 0xc2 && c < 0xe0 { 1 } else if c >= 0xe0 && c < 0xf0 { 2 } else if c >= 0xf0 && c < 0xf5 { 3 } else { 0 }
-        if more == 0 { out.push(0xfffd); continue }
-        let v = if more == 1 { c & 31 } else if more == 2 { c & 15 } else { c & 7 }
-        let k: u32 = 0
-        while k < more && i < end {
-            let d = vm.byteAt(b.r, i).to_u32() & 0xff
-            let lo: u32 = if k > 0 { 0x80 } else if c == 0xe0 { 0xa0 } else if c == 0xf0 { 0x90 } else { 0x80 }
-            let hi: u32 = if k > 0 { 0xbf } else if c == 0xf4 { 0x8f } else { 0xbf }
-            if d < lo || d > hi { break }
-            v = (v << 6) | (d & 63)
-            i += 1
-            k += 1
-        }
-        if k < more || (v >= 0xd800 && v < 0xe000) { out.push(0xfffd); continue }
-        if v < 0x10000 { out.push(v.to_u16()) } else { out.push(((v - 0x10000) >> 10).to_u16() + 0xd800); out.push((v & 0x3ff).to_u16() + 0xdc00) }
-    }
-    let r = CharArr.new(out.len().to_i32(), vm, mut th)?
-    let k: u32 = 0
-    for c in out { vm.charSet(r.r, k, c); k += 1 }
+    let size = vm.utf8Size(b.r, off.to_u32(), n.to_u32())
+    let r = CharArr.new(size.to_i32(), vm, mut th)?
+    vm.utf8Chars(b.r, off.to_u32(), n.to_u32(), r.r, size)
     r
 }
+/// See `String.index`: m and from are at least 1 and 0, and not above n.
+@overflow(wrap) pub fn Native.index(v: CharArr, n: i32, s: CharArr, m: i32, from: i32, vm: VM) -> i32 needs { Os } { let i = vm.index(v.r, n.to_u32(), s.r, m.to_u32(), from.to_u32()).to_i32(); if i == n { -1 } else { i } }
 /// The UTF-8 bytes of chars. Half a surrogate pair becomes a question mark.
 @overflow(wrap) pub fn utf8(v: u32, off: u32, n: u32, vm: VM) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity(n.to_u64())

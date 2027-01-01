@@ -14,12 +14,13 @@ public class File implements Serializable, Comparable<File> {
   /** Drops repeated and trailing slashes. */
   private static String clean(String s) {
     if (DRIVES) return Drives.clean(s);
+    int n = s.length(); if (n == 0 || (n == 1 || s.charAt(n - 1) != '/') && s.indexOf("//") < 0) return s;
     StringBuilder b = new StringBuilder(s.length());
     for (int i = 0; i < s.length(); i++) { char c = s.charAt(i); if (c != '/' || b.length() == 0 || b.charAt(b.length() - 1) != '/') b.append(c); }
     if (b.length() > 1 && b.charAt(b.length() - 1) == '/') b.setLength(b.length() - 1);
     return b.toString();
   }
-  private static String join(String a, String b) { return DRIVES ? Drives.join(a, b) : b.isEmpty() ? a : b.charAt(0) == '/' ? a.equals("/") ? b : a + b : a.equals("/") ? a + b : a + "/" + b; }
+  private static String join(String a, String b) { return DRIVES ? Drives.join(a, b) : b.isEmpty() || b.equals("/") ? a : b.charAt(0) == '/' ? a.equals("/") ? b : a + b : a.equals("/") ? a + b : a + "/" + b; }
 private static String known(String p) { if (p == null) throw new NullPointerException(); return p; }
 public File(String pathname) { path = clean(known(pathname)); }
 public File(String parent, String child) { known(child); path = parent == null ? clean(child) : parent.isEmpty() ? join(separator, clean(child)) : join(clean(parent), clean(child)); }

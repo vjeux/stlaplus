@@ -10,13 +10,14 @@ pub const Filled.null: Filled = Filled { r: 0 }
 @inline(always) pub fn Filled.keep(this: Filled, sf: u32, k: u64, vm: VM) -> Filled { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Filled.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Filled }
 @inline(always) pub fn Filled.cast(o: u32, vm: VM) -> Filled fails { Ex } { if o != 0 && !Filled.is(o, vm) { fail badCast(o, C_Filled, vm) }; Filled { r: o } }
-@inline(always) pub fn Filled.quiet_(vm: VM) -> ThreadLocal { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ThreadLocal { r: m[3535].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn Filled.quiet_set(v: ThreadLocal, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3535].store(v.r, std.sync.Ordering.Relaxed) }
+pub const Filled.TIMES: i64 = 65536i64
+@inline(always) pub fn Filled.quiet_(vm: VM) -> ThreadLocal { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ThreadLocal { r: m[3547].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Filled.quiet_set(v: ThreadLocal, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3547].store(v.r, std.sync.Ordering.Relaxed) }
 pub const Filled.MANY: i32 = 131072
-@inline(always) pub fn Filled.models_(vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[3536].load(std.sync.Ordering.SeqCst) } }
-@inline(always) pub fn Filled.models_set(v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3536].store(v.r, std.sync.Ordering.SeqCst) }
-@inline(always) @overflow(wrap) pub fn Filled.types_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3537].load(std.sync.Ordering.SeqCst).to_i32() }
-@inline(always) @overflow(wrap) pub fn Filled.types_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3537].store(v.to_u32(), std.sync.Ordering.SeqCst) }
+@inline(always) pub fn Filled.models_(vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[3548].load(std.sync.Ordering.SeqCst) } }
+@inline(always) pub fn Filled.models_set(v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3548].store(v.r, std.sync.Ordering.SeqCst) }
+@inline(always) @overflow(wrap) pub fn Filled.types_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3549].load(std.sync.Ordering.SeqCst).to_i32() }
+@inline(always) @overflow(wrap) pub fn Filled.types_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3549].store(v.to_u32(), std.sync.Ordering.SeqCst) }
 
 @inline(always) pub fn Filled.init(this: Filled) {
     return ()
@@ -192,8 +193,13 @@ pub fn Filled.forget_Value_Value(a: Value, b: Value, vm: VM, mut th: Th) needs {
 
 /// Whether nobody can notice if TLC lists this set, or something that it is made of. If S is a part of a set in a state, as in [a : S], TLC lists S as soon as somebody compares that set, counts it or prints it. S can be the object of a constant itself, and then x' \in S takes other
 /// members from then on. The row of a state doesn't know whose object S is. So such a set only gets a row if it makes no difference for all of its parts.
-pub fn Filled.calm_Value(v: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    if Engine.listed(v, Engine.on(vm, mut th)?, mut th)? {
+@inline(always) pub fn Filled.calm_Value(v: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return Filled.calm_Value_Set_java(v, Set_java.null, vm, mut th)?
+}
+
+/// `seen`: those that are known to be like that, if somebody asks for a part after the whole.
+pub fn Filled.calm_Value_Set_java(v: Value, seen: Set_java, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    if (Engine.listed(v, Engine.on(vm, mut th)?, mut th)? || ((seen.r != 0) && Collection.contains_v(Collection { r: seen.r }, Object { r: v.r }, vm, mut th)?)) {
         return true
     }
     let both: bool = ((SetCupValue.is(v.r, vm) || SetCapValue.is(v.r, vm)) || SetDiffValue.is(v.r, vm)) || UnionValue.is(v.r, vm)
@@ -202,33 +208,37 @@ pub fn Filled.calm_Value(v: Value, vm: VM, mut th: Th) -> bool needs { Os } fail
     }
     if SetPredValue.is(v.r, vm) {
         let sf = th.enter(1, 1, vm)?
-        return leave(Filled.itself(v, vm) && Filled.calm_Value(SetPredValue { r: v.r }.inVal_(vm).keep(sf, 0, vm), vm, mut th)?, sf, mut th)
+        return leave(Filled.itself(v, vm) && Filled.calm_Value_Set_java(SetPredValue { r: v.r }.inVal_(vm).keep(sf, 0, vm), seen, vm, mut th)?, sf, mut th)
     }
     let sf = th.enter(1, 1, vm)?
     let l: Arr = (if SetEnumValue.is(v.r, vm) { ValueVec.toArray_v(SetEnumValue { r: v.r }.elems_(vm).keep(sf, 0, vm).nn(0xe32d89c)?, vm, mut th)? } else { if FcnRcdValue.is(v.r, vm) { FcnRcdValue { r: v.r }.values_(vm) } else { Filled.parts(v, vm, mut th)? } }).keep(sf, 0, vm)
     if (SetEnumValue.is(v.r, vm) || FcnRcdValue.is(v.r, vm)) || RecordValue.is(v.r, vm) {
-        if (!IValue.isNormalized_v(IValue { r: v.r }.nn(0x867a990)?, vm, mut th)? || ((FcnRcdValue.is(v.r, vm) && (FcnRcdValue { r: v.r }.domain_(vm).r != 0)) && !Filled.calm_Values(FcnRcdValue { r: v.r }.domain_(vm), vm, mut th)?)) {
+        if (!IValue.isNormalized_v(IValue { r: v.r }.nn(0x867a990)?, vm, mut th)? || ((FcnRcdValue.is(v.r, vm) && (FcnRcdValue { r: v.r }.domain_(vm).r != 0)) && !Filled.calm_Values_Set_java(FcnRcdValue { r: v.r }.domain_(vm), seen, vm, mut th)?)) {
             return leave(false, sf, mut th)
         }
     } else if !TupleValue.is(v.r, vm) {
-        if !((((both || SubsetValue.is(v.r, vm)) || SetOfFcnsValue.is(v.r, vm)) || SetOfRcdsValue.is(v.r, vm)) || SetOfTuplesValue.is(v.r, vm)) || (!Filled.itself(v, vm) && !Engine.ordered(v, Engine.on(vm, mut th)?, mut th)?) {
+        if !((((both || SubsetValue.is(v.r, vm)) || SetOfFcnsValue.is(v.r, vm)) || SetOfRcdsValue.is(v.r, vm)) || SetOfTuplesValue.is(v.r, vm)) || (!Filled.itself(v, vm) && !Engine.ordered_Value(v, Engine.on(vm, mut th)?, mut th)?) {
             return leave(false, sf, mut th)
         }
     }
-    return leave(Filled.calm_Values(l, vm, mut th)?, sf, mut th)
+    let r: bool = Filled.calm_Values_Set_java(l, seen, vm, mut th)?
+    if r && (seen.r != 0) {
+        let _ = Collection.add_v(Collection { r: seen.r }, Object { r: v.r }, vm, mut th)?
+    }
+    return leave(r, sf, mut th)
 }
 
 @overflow(wrap)
-pub fn Filled.calm_Values(l: Arr, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+pub fn Filled.calm_Values_Set_java(l: Arr, seen: Set_java, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     {
         let arr_: Arr = l
-        let len_: i32 = arr_.len(0xecac649, vm)?
+        let len_: i32 = arr_.len(0x7cc0350, vm)?
         let i_: i32 = 0
         let sf = th.open(1, 1, vm)?
         while i_ < len_ {
             th.poll(vm)
-            let x: Value = Value { r: arr_.at(i_, 0x0449d62, vm)? }
-            if !Filled.calm_Value(x.keep(sf, 0, vm), vm, mut th)? {
+            let x: Value = Value { r: arr_.at(i_, 0x945da69, vm)? }
+            if !Filled.calm_Value_Set_java(x.keep(sf, 0, vm), seen, vm, mut th)? {
                 return leave(false, sf, mut th)
             }
             i_ = i_ + 1
@@ -315,6 +325,12 @@ pub fn Filled.itself(v: Value, vm: VM) -> bool {
     return SubsetValue.is(v.r, vm) && Filled.there(Value { r: SubsetValue { r: v.r }.pset_(vm).r })
 }
 
+/// How many members the list of a set has that TLC keeps as it was written; -1 if it has none.
+pub fn Filled.size_Value(v: Value, vm: VM) -> i32 fails { Ex } {
+    let s: SetEnumValue = if SetCupValue.is(v.r, vm) { SetCupValue { r: v.r }.cupSet_(vm) } else { if SetCapValue.is(v.r, vm) { SetCapValue { r: v.r }.capSet_(vm) } else { if SetDiffValue.is(v.r, vm) { SetDiffValue { r: v.r }.diffSet_(vm) } else { if UnionValue.is(v.r, vm) { UnionValue { r: v.r }.realSet_(vm) } else { SetEnumValue.null } } } }
+    return if (Filled.there(Value { r: s.r })) { ValueVec.size(s.nn(0xbe5399b)?.elems_(vm).nn(0xd246569)?, vm) } else { -1 }
+}
+
 @overflow(wrap)
 pub fn Filled.more_Values_Values(a: Arr, b: Arr, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     if a.len(0x3fe6da9, vm)? != b.len(0x4cceb80, vm)? {
@@ -337,8 +353,13 @@ pub fn Filled.more_Values_Values(a: Arr, b: Arr, vm: VM, mut th: Th) -> bool nee
 
 /// Whether nobody can notice any more if TLC lists this set, to compare it or to count its members: it has a list, or its members come in order and each once as it was written. There must be no filter in it, since a value is looked up in a filter in another way
 /// once that has a list. To compare or count one of the last kinds, TLC does the same with what it is made of.
+@inline(always) pub fn Filled.still_Value(v: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return Filled.still_Value_Predicate(v, Predicate.null, vm, mut th)?
+}
+
+/// `own`: the sets that stand in states, and have a list for certain. What is made of them is looked at as TLC has it.
 @overflow(wrap)
-pub fn Filled.still(v: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+pub fn Filled.still_Value_Predicate(v: Value, own: Predicate, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     if Engine.listed(v, Engine.on(vm, mut th)?, mut th)? {
         return true
     }
@@ -353,12 +374,12 @@ pub fn Filled.still(v: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { E
         {
             let sf = th.enter(2, 2, vm)?
             let arr_: Arr = Filled.parts(v, vm, mut th)?.keep(sf, 0, vm)
-            let len_: i32 = arr_.len(0x7cc0350, vm)?
+            let len_: i32 = arr_.len(0x0cd4057, vm)?
             let i_: i32 = 0
             while i_ < len_ {
                 th.poll(vm)
-                let x: Value = Value { r: arr_.at(i_, 0x945da69, vm)? }
-                if !Filled.still(x.keep(sf, 1, vm), vm, mut th)? {
+                let x: Value = Value { r: arr_.at(i_, 0x2471770, vm)? }
+                if !Filled.still_Value_Predicate(x.keep(sf, 1, vm), own, vm, mut th)? {
                     return leave(false, sf, mut th)
                 }
                 i_ = i_ + 1
@@ -366,7 +387,7 @@ pub fn Filled.still(v: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { E
             th.sp = sf
         }
     }
-    return Engine.ordered(v, Engine.on(vm, mut th)?, mut th)?
+    return Engine.ordered_Value_Predicate(v, own, Engine.on(vm, mut th)?, mut th)?
 }
 
 /// Whether nobody can notice that TLC goes through this set, as far as it lists something for that. To go through SUBSET S, TLC counts the members of S first, and so S gets a list. A set that is made of SUBSET S goes through it, too, and so does the search for the members of
@@ -381,7 +402,7 @@ pub fn Filled.quiet(v: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { E
         return leave(true, sf, mut th)
     }
     if SubsetValue.is(v.r, vm) {
-        return leave((SubsetValue { r: v.r }.pset_(vm).r != 0) || (Filled.still(SubsetValue { r: v.r }.set_(vm), vm, mut th)? && Filled.quiet(SubsetValue { r: v.r }.set_(vm), vm, mut th)?), sf, mut th)
+        return leave((SubsetValue { r: v.r }.pset_(vm).r != 0) || (Filled.still_Value(SubsetValue { r: v.r }.set_(vm), vm, mut th)? && Filled.quiet(SubsetValue { r: v.r }.set_(vm), vm, mut th)?), sf, mut th)
     }
     if (SetPredValue.is(v.r, vm) && SetPredValue.converted_v(SetPredValue { r: v.r }, vm, mut th)?) {
         return leave(true, sf, mut th)
@@ -417,25 +438,28 @@ pub fn Filled.open_Value(v: Value, vm: VM, mut th: Th) -> Value needs { Os } fai
         let r: Arr = Filled.open_Values(l, vm, mut th)?.keep(sf, 0, vm)
         return leave(if r.r == l.r { v } else { Value { r: ({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(r, vm, mut th)? }).r } }, sf, mut th)
     }
+    // If one of these isn't sorted yet, the new one gets lists of its own: whoever sorts it moves them where they stand, and else the other one would have the names in a new order and the values in the old one.
     if RecordValue.is(v.r, vm) {
-        let x: RecordValue = RecordValue { r: v.r }
         let sf = th.open(2, 2, vm)?
+        let x: RecordValue = RecordValue.snapshot(RecordValue { r: v.r }, vm, mut th)?.keep(sf, 0, vm)
         let r: Arr = Filled.open_Values(x.nn(0xdad311c)?.values_(vm), vm, mut th)?.keep(sf, 1, vm)
         return leave(if r.r == x.nn(0xdad311c)?.values_(vm).r { v } else { Value { r: ({ let _ = RecordValue.on(vm, mut th)?; RecordValue.new_UniqueStrings_Values_boolean(x.nn(0xcb3a301)?.names_(vm), r, RecordValue.isNormalized(x.nn(0x969cf6a)?, vm), vm, mut th)? }).r } }, sf, mut th)
     }
     if FcnRcdValue.is(v.r, vm) {
-        let f: FcnRcdValue = FcnRcdValue { r: v.r }
         let sf = th.open(3, 3, vm)?
+        let f: FcnRcdValue = FcnRcdValue.snapshot(FcnRcdValue { r: v.r }, vm, mut th)?.keep(sf, 0, vm)
         let r: Arr = Filled.open_Values(f.nn(0xf2857ff)?.values_(vm), vm, mut th)?.keep(sf, 1, vm)
         let d: Arr = (if f.nn(0x1ff28c3)?.domain_(vm).r == 0 { Arr.null } else { Filled.open_Values(f.nn(0x1ff28c3)?.domain_(vm), vm, mut th)? }).keep(sf, 2, vm)
         return leave(if (r.r == f.nn(0xf2857ff)?.values_(vm).r) && (d.r == f.nn(0x1ff28c3)?.domain_(vm).r) { v } else { if f.nn(0x1ec2399)?.intv_(vm).r != 0 { Value { r: ({ let _ = FcnRcdValue.on(vm, mut th)?; FcnRcdValue.new_IntervalValue_Values(f.nn(0x1ec2399)?.intv_(vm), r, vm, mut th)? }).r } } else { Value { r: ({ let _ = FcnRcdValue.on(vm, mut th)?; FcnRcdValue.new_Values_Values_boolean(d, r, FcnRcdValue.isNormalized(f.nn(0xe44e445)?, vm), vm, mut th)? }).r } } }, sf, mut th)
     }
     if SetEnumValue.is(v.r, vm) {
+        let n: bool = IValue.isNormalized_v(IValue { r: v.r }, vm, mut th)?
         let sf = th.open(2, 2, vm)?
         let l: Arr = ValueVec.toArray_v(SetEnumValue { r: v.r }.elems_(vm).keep(sf, 0, vm).nn(0xe32d89c)?, vm, mut th)?.keep(sf, 0, vm)
         let r: Arr = Filled.open_Values(l, vm, mut th)?.keep(sf, 1, vm)
-        return leave(if r.r == l.r { v } else { Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_Values_boolean(r, IValue.isNormalized_v(IValue { r: v.r }, vm, mut th)?, vm, mut th)? }).r } }, sf, mut th)
+        return leave(if r.r == l.r { v } else { Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_Values_boolean(r, n, vm, mut th)? }).r } }, sf, mut th)
     }
+    // first whether it is sorted, then the list: another worker can put the sorted one there in between
     return v
 }
 
@@ -477,7 +501,11 @@ pub fn Filled.own(v: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex 
 }
 
 /// The same value with objects of its own, so that nothing in the one that TLC has is listed or sorted if somebody asks this one. Null if there is something in it that can't be copied.
-pub fn Filled.copy__Value(v: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+@inline(always) pub fn Filled.copy_(v: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
+    return if Filled.repeats(v, vm, mut th)? { Value.null } else { Filled.copy1_Value(v, vm, mut th)? }
+}
+
+pub fn Filled.copy1_Value(v: Value, vm: VM, mut th: Th) -> Value needs { Os } fails { Ex } {
     if ((((IntValue.is(v.r, vm) || StringValue.is(v.r, vm)) || ModelValue.is(v.r, vm)) || BoolValue.is(v.r, vm)) || IntervalValue.is(v.r, vm)) || (UserValue.is(v.r, vm) && (Filled.range(v, vm)?.r == 0)) {
         return v
     }
@@ -486,42 +514,45 @@ pub fn Filled.copy__Value(v: Value, vm: VM, mut th: Th) -> Value needs { Os } fa
     if FcnLambdaValue.is(v.r, vm) {
         let f: FcnLambdaValue = FcnLambdaValue { r: v.r }
         if f.nn(0x4621b3d)?.fcnRcd_(vm).r != 0 {
-            return leave(Filled.copy__Value(Value { r: f.nn(0x4621b3d)?.fcnRcd_(vm).r }.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
+            return leave(Filled.copy1_Value(Value { r: f.nn(0x4621b3d)?.fcnRcd_(vm).r }.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
         }
-        return leave(if ((!Context_util.isEmpty(FcnLambdaValue.getCon_v(f.nn(0xe3661c8)?, vm, mut th)?.nn(0x2559137)?, vm) || (FcnLambdaValue.held(f.nn(0x92ea7d4)?, vm, mut th)?.len(0x48e23c9, vm)? > 0)) || (({ l = Filled.copy__Values(FcnLambdaValue.getParams_v(f.nn(0x8bf6e5f)?, vm, mut th)?.nn(0xc1d855b)?.domains_(vm).keep(sf, 1, vm), vm, mut th)?.keep(sf, 0, vm); l }).r == 0)) { Value.null } else { Value { r: FcnLambdaValue.over(f.nn(0x7033729)?, l, vm, mut th)?.r } }, sf, mut th)
+        return leave(if ((!Context_util.isEmpty(FcnLambdaValue.getCon_v(f.nn(0xe3661c8)?, vm, mut th)?.nn(0x2559137)?, vm) || (FcnLambdaValue.held(f.nn(0x92ea7d4)?, vm, mut th)?.len(0x48e23c9, vm)? > 0)) || (({ l = Filled.copy1_Values(FcnLambdaValue.getParams_v(f.nn(0x8bf6e5f)?, vm, mut th)?.nn(0xc1d855b)?.domains_(vm).keep(sf, 1, vm), vm, mut th)?.keep(sf, 0, vm); l }).r == 0)) { Value.null } else { Value { r: FcnLambdaValue.over(f.nn(0x7033729)?, l, vm, mut th)?.r } }, sf, mut th)
     }
     if TupleValue.is(v.r, vm) {
-        return leave(if (({ l = Filled.copy__Values(TupleValue { r: v.r }.elems_(vm), vm, mut th)?.keep(sf, 0, vm); l }).r == 0) { Value.null } else { Value { r: ({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(l, vm, mut th)? }).r } }, sf, mut th)
+        return leave(if (({ l = Filled.copy1_Values(TupleValue { r: v.r }.elems_(vm), vm, mut th)?.keep(sf, 0, vm); l }).r == 0) { Value.null } else { Value { r: ({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(l, vm, mut th)? }).r } }, sf, mut th)
     }
     if RecordValue.is(v.r, vm) {
-        return leave(if (({ l = Filled.copy__Values(RecordValue { r: v.r }.values_(vm), vm, mut th)?.keep(sf, 0, vm); l }).r == 0) { Value.null } else { Value { r: ({ let _ = RecordValue.on(vm, mut th)?; RecordValue.new_UniqueStrings_Values_boolean(Arr.cast(Object { r: RecordValue { r: v.r }.names_(vm).nn(0xf187b4d)?.clone_(vm, mut th)?.r }.r, C_UniqueString, vm)?.keep(sf, 1, vm), l, IValue.isNormalized_v(IValue { r: v.r }, vm, mut th)?, vm, mut th)? }).r } }, sf, mut th)
+        let r: RecordValue = RecordValue.snapshot(RecordValue { r: v.r }, vm, mut th)?.keep(sf, 1, vm)
+        th.more(sf, 2, 3, vm)
+        return leave(if (({ l = Filled.copy1_Values(r.nn(0x8d63e12)?.values_(vm), vm, mut th)?.keep(sf, 0, vm); l }).r == 0) { Value.null } else { Value { r: ({ let _ = RecordValue.on(vm, mut th)?; RecordValue.new_UniqueStrings_Values_boolean(Arr.cast(Object { r: r.nn(0x7dcaff7)?.names_(vm).nn(0x1f007c1)?.clone_(vm, mut th)?.r }.r, C_UniqueString, vm)?.keep(sf, 2, vm), l, RecordValue.isNormalized(r.nn(0x492dc60)?, vm), vm, mut th)? }).r } }, sf, mut th)
     }
     if FcnRcdValue.is(v.r, vm) {
-        let f: FcnRcdValue = FcnRcdValue { r: v.r }
-        if (({ l = Filled.copy__Values(f.nn(0xf2857ff)?.values_(vm), vm, mut th)?.keep(sf, 0, vm); l }).r == 0) {
+        let f: FcnRcdValue = FcnRcdValue.snapshot(FcnRcdValue { r: v.r }, vm, mut th)?.keep(sf, 1, vm)
+        if (({ l = Filled.copy1_Values(f.nn(0xf2857ff)?.values_(vm), vm, mut th)?.keep(sf, 0, vm); l }).r == 0) {
             return leave(Value.null, sf, mut th)
         }
         if f.nn(0x1ec2399)?.intv_(vm).r != 0 {
             return leave(Value { r: ({ let _ = FcnRcdValue.on(vm, mut th)?; FcnRcdValue.new_IntervalValue_Values(f.nn(0x1ec2399)?.intv_(vm), l, vm, mut th)? }).r }, sf, mut th)
         }
         th.more(sf, 2, 3, vm)
-        let d: Arr = Filled.copy__Values(f.nn(0x1ff28c3)?.domain_(vm), vm, mut th)?.keep(sf, 2, vm)
+        let d: Arr = Filled.copy1_Values(f.nn(0x1ff28c3)?.domain_(vm), vm, mut th)?.keep(sf, 2, vm)
         return leave(if d.r == 0 { Value.null } else { Value { r: ({ let _ = FcnRcdValue.on(vm, mut th)?; FcnRcdValue.new_Values_Values_boolean(d, l, FcnRcdValue.isNormalized(f.nn(0xe44e445)?, vm), vm, mut th)? }).r } }, sf, mut th)
     }
     if SetEnumValue.is(v.r, vm) {
+        let n: bool = IValue.isNormalized_v(IValue { r: v.r }, vm, mut th)?
         th.more(sf, 2, 3, vm)
-        return leave(if (({ l = Filled.copy__Values(ValueVec.toArray_v(SetEnumValue { r: v.r }.elems_(vm).keep(sf, 1, vm).nn(0xe32d89c)?, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 0, vm); l }).r == 0) { Value.null } else { Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_Values_boolean(l, IValue.isNormalized_v(IValue { r: v.r }, vm, mut th)?, vm, mut th)? }).r } }, sf, mut th)
+        return leave(if (({ l = Filled.copy1_Values(ValueVec.toArray_v(SetEnumValue { r: v.r }.elems_(vm).keep(sf, 1, vm).nn(0xe32d89c)?, vm, mut th)?.keep(sf, 2, vm), vm, mut th)?.keep(sf, 0, vm); l }).r == 0) { Value.null } else { Value { r: ({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_Values_boolean(l, n, vm, mut th)? }).r } }, sf, mut th)
     }
     if (SetPredValue.is(v.r, vm) && SetPredValue.converted_v(SetPredValue { r: v.r }, vm, mut th)?) {
-        return leave(Filled.copy__Value(SetPredValue { r: v.r }.inVal_(vm).keep(sf, 1, vm), vm, mut th)?, sf, mut th)
+        return leave(Filled.copy1_Value(SetPredValue { r: v.r }.inVal_(vm).keep(sf, 1, vm), vm, mut th)?, sf, mut th)
     }
     if SetPredValue.is(v.r, vm) {
         let p: SetPredValue = SetPredValue { r: v.r }
         th.more(sf, 2, 3, vm)
-        let s: Value = (if !Context_util.isEmpty(p.nn(0xce77a88)?.con_(vm).nn(0xd4c8f43)?, vm) { Value.null } else { Filled.copy__Value(p.nn(0x4293ace)?.inVal_(vm).keep(sf, 2, vm), vm, mut th)? }).keep(sf, 2, vm)
+        let s: Value = (if !Context_util.isEmpty(p.nn(0xce77a88)?.con_(vm).nn(0xd4c8f43)?, vm) { Value.null } else { Filled.copy1_Value(p.nn(0x4293ace)?.inVal_(vm).keep(sf, 2, vm), vm, mut th)? }).keep(sf, 2, vm)
         return leave(if s.r == 0 { Value.null } else { Value { r: ({ let _ = EnumerableValue.on(vm, mut th)?; SetPredValue.new_Object_Value_SemanticNode_ITool_Context_util_TLCState_TLCState_int(p.nn(0xd050d6d)?.vars_(vm), s, p.nn(0xc7990e9)?.pred_(vm), p.nn(0xd0a5a8b)?.tool_(vm), p.nn(0xce77a88)?.con_(vm), p.nn(0x95c1e9c)?.state_(vm), p.nn(0xdb403a5)?.pstate_(vm), p.nn(0x47c0947)?.control_(vm), vm, mut th)? }).r } }, sf, mut th)
     }
-    if ((({ l = Filled.copy__Values(Filled.parts(v, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 0, vm); l }).r == 0) || (l.len(0xcddd5e6, vm)? == 0)) {
+    if ((({ l = Filled.copy1_Values(Filled.parts(v, vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 0, vm); l }).r == 0) || (l.len(0xcddd5e6, vm)? == 0)) {
         return leave(Value.null, sf, mut th)
     }
     if SubsetValue.is(v.r, vm) && !KSubsetValue.is(v.r, vm) {
@@ -553,7 +584,7 @@ pub fn Filled.copy__Value(v: Value, vm: VM, mut th: Th) -> Value needs { Os } fa
 }
 
 @overflow(wrap)
-pub fn Filled.copy__Values(l: Arr, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+pub fn Filled.copy1_Values(l: Arr, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
     let sf = th.enter(1, 2, vm)?
     let r: Arr = Arr.new(l.len(0xcddd5e6, vm)?, C_Value, vm, mut th)?.keep(sf, 0, vm)
     {
@@ -561,7 +592,7 @@ pub fn Filled.copy__Values(l: Arr, vm: VM, mut th: Th) -> Arr needs { Os } fails
         th.more(sf, 1, 2, vm)
         while i < r.len(0x1b4c8ef, vm)? {
             th.poll(vm)
-            if (({ let t1: Value = Filled.copy__Value(Value { r: l.at(i, 0xfcda07c, vm)? }.keep(sf, 1, vm), vm, mut th)?; r.set(i, t1.r, C_Value, 0x9cd02ad, vm)?; t1 }).r == 0) {
+            if (({ let t1: Value = Filled.copy1_Value(Value { r: l.at(i, 0xfcda07c, vm)? }.keep(sf, 1, vm), vm, mut th)?; r.set(i, t1.r, C_Value, 0x9cd02ad, vm)?; t1 }).r == 0) {
                 return leave(Arr.null, sf, mut th)
             }
             i = i + 1
@@ -569,6 +600,84 @@ pub fn Filled.copy__Values(l: Arr, vm: VM, mut th: Th) -> Arr needs { Os } fails
         th.sp = sf + 1
     }
     return leave(r, sf, mut th)
+}
+
+/// Whether the same sets stand in a value so often that nobody can go through it part by part: with `F(k) == LET x == F(k - 1) IN x \\cup x`, F(30) is made of 30 objects, and of a billion if each one counts where it stands. TLC lists each of them once. Everybody here who copies such a value, or looks at all of its parts, would come to no end, so TLC does everything then.
+/// Only the sets that TLC keeps as they were written are remembered: through a tuple that has the same tuple in it twice, TLC itself goes twice. This asks without writing down anything about the value: whoever uses `Engine.listed` for it marks a value of the user's as one that is made well, before `Claims` has looked at it.
+@overflow(wrap)
+pub fn Filled.repeats(v: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(2, 3, vm)?
+    let all_: Map = Map { r: IdentityHashMap.new(vm, mut th)?.r }.keep(sf, 0, vm)
+    let looks: LongArr = LongArr.from([0i64], vm, mut th)?.keep(sf, 1, vm)
+    try {
+        let n: i64 = Filled.size_Value_Map_longs(v, all_, looks, vm, mut th)?
+        return leave((n > Filled.TIMES) && ((n / 8i64) > looks.at(0, 0x1512d93, vm)?), sf, mut th)
+    } catch { ee1 => {
+        th.sp = sf + 2
+        th.more(sf, 2, 3, vm)
+        let xx1: Throwable = caught(ee1, sf + 2, vm, mut th)
+        if RuntimeException.is(xx1.r, vm) || StackOverflowError.is(xx1.r, vm) {
+            let e: Throwable = xx1
+            return leave(false, sf, mut th)
+        } else { fail ee1 }
+        th.sp = sf + 2
+    } }
+    // a list that isn't there, for example
+    return false
+}
+
+@overflow(wrap)
+pub fn Filled.size_Value_Map_longs(v: Value, all_: Map, looks: LongArr, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    looks.set(0, looks.at(0, 0x1512d93, vm)? + 1i64, 0xe1a6efa, vm)?
+    if ((((((v.r == 0) || IntValue.is(v.r, vm)) || StringValue.is(v.r, vm)) || BoolValue.is(v.r, vm)) || ModelValue.is(v.r, vm)) || IntervalValue.is(v.r, vm)) || Itself.plain(v, vm) {
+        return 1i64
+    }
+    let list: bool = SetEnumValue.is(v.r, vm)
+    let nested: bool = Enumerable.is(v.r, vm) && !list
+    if nested {
+        let k: Long = Long.cast(Map.get_v(all_.nn(0xe02fb80)?, Object { r: v.r }, vm, mut th)?.r, vm)?
+        if k.r != 0 {
+            return Long.longValue(k, vm)
+        }
+        let sf = th.open(1, 1, vm)?
+        let _ = { let t1: Map = all_; let t2: Object = Object { r: v.r }; let t3: Object = Object { r: Long.valueOf_long(1i64, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); Map.put_v(t1.nn(0x498c46e)?, t2, t3, vm, mut th)? }
+        th.sp = sf
+    }
+    let n: i64 = 1i64
+    {
+        let sf = th.open(2, 2, vm)?
+        let arr_: Arr = (if list { ValueVec.toArray_v(SetEnumValue.cast(v.r, vm)?.elems_(vm).keep(sf, 0, vm).nn(0xe32d89c)?, vm, mut th)? } else { if FcnRcdValue.is(v.r, vm) { FcnRcdValue { r: v.r }.values_(vm) } else { Filled.parts(v, vm, mut th)? } }).keep(sf, 0, vm)
+        let len_: i32 = arr_.len(0x4d23473, vm)?
+        let i_: i32 = 0
+        while i_ < len_ {
+            th.poll(vm)
+            let x: Value = Value { r: arr_.at(i_, 0x64c0b8d, vm)? }
+            n = Math.min_long_long(1099511627776i64, n + Filled.size_Value_Map_longs(x.keep(sf, 1, vm), all_, looks, vm, mut th)?)
+            i_ = i_ + 1
+        }
+        th.sp = sf
+    }
+    if (FcnRcdValue.is(v.r, vm) && (FcnRcdValue { r: v.r }.domain_(vm).r != 0)) {
+        {
+            let arr_: Arr = FcnRcdValue { r: v.r }.domain_(vm)
+            let len_: i32 = arr_.len(0x4d23473, vm)?
+            let i_: i32 = 0
+            let sf = th.open(1, 1, vm)?
+            while i_ < len_ {
+                th.poll(vm)
+                let x: Value = Value { r: arr_.at(i_, 0x64c0b8d, vm)? }
+                n = Math.min_long_long(1099511627776i64, n + Filled.size_Value_Map_longs(x.keep(sf, 0, vm), all_, looks, vm, mut th)?)
+                i_ = i_ + 1
+            }
+            th.sp = sf
+        }
+    }
+    if nested {
+        let sf = th.open(1, 1, vm)?
+        let _ = { let t4: Map = all_; let t5: Object = Object { r: v.r }; let t6: Object = Object { r: Long.valueOf_long(n, Long.on(vm, mut th)?, mut th)?.r }.keep(sf, 0, vm); Map.put_v(t4.nn(0x498c46e)?, t5, t6, vm, mut th)? }
+        th.sp = sf
+    }
+    return n
 }
 
 /// What TLC works out each time that somebody looks for something in this filter; null if it has a list.
@@ -828,52 +937,52 @@ pub fn Filled.loops(name: Str, a: Arr, vm: VM, mut th: Th) needs { Os } fails { 
         return ()
     }
     {
-        let s22884_: Str = name
-        let tmp22884_: i32 = -1
-        match Str.hashCode(s22884_.nn(0x7cc1c39)?, vm, mut th)? {
+        let s26359_: Str = name
+        let tmp26359_: i32 = -1
+        match Str.hashCode(s26359_.nn(0x7cc1c39)?, vm, mut th)? {
             -68543376 => {
-                if (Str.equals(s22884_.nn(0xb93f537)?, Object { r: S_tlc2_module_TLC_CombineFcn.r }, vm, mut th)?) {
-                    tmp22884_ = 0
+                if (Str.equals(s26359_.nn(0xb93f537)?, Object { r: S_tlc2_module_TLC_CombineFcn.r }, vm, mut th)?) {
+                    tmp26359_ = 0
                 }
             }
             1266200350 => {
-                if (Str.equals(s22884_.nn(0xb93f537)?, Object { r: S_tlc2_module_Bags_BagCup.r }, vm, mut th)?) {
-                    tmp22884_ = 1
+                if (Str.equals(s26359_.nn(0xb93f537)?, Object { r: S_tlc2_module_Bags_BagCup.r }, vm, mut th)?) {
+                    tmp26359_ = 1
                 }
             }
             597523237 => {
-                if (Str.equals(s22884_.nn(0xb93f537)?, Object { r: S_tlc2_module_Bags_BagDiff.r }, vm, mut th)?) {
-                    tmp22884_ = 2
+                if (Str.equals(s26359_.nn(0xb93f537)?, Object { r: S_tlc2_module_Bags_BagDiff.r }, vm, mut th)?) {
+                    tmp26359_ = 2
                 }
             }
             128274644 => {
-                if (Str.equals(s22884_.nn(0xb93f537)?, Object { r: S_tlc2_module_Bags_SqSubseteq.r }, vm, mut th)?) {
-                    tmp22884_ = 3
+                if (Str.equals(s26359_.nn(0xb93f537)?, Object { r: S_tlc2_module_Bags_SqSubseteq.r }, vm, mut th)?) {
+                    tmp26359_ = 3
                 }
             }
             1149224005 => {
-                if (Str.equals(s22884_.nn(0xb93f537)?, Object { r: S_tlc2_module_Bags_BagIn.r }, vm, mut th)?) {
-                    tmp22884_ = 4
+                if (Str.equals(s26359_.nn(0xb93f537)?, Object { r: S_tlc2_module_Bags_BagIn.r }, vm, mut th)?) {
+                    tmp26359_ = 4
                 }
             }
             -1376930976 => {
-                if (Str.equals(s22884_.nn(0xb93f537)?, Object { r: S_tlc2_module_Bags_CopiesIn.r }, vm, mut th)?) {
-                    tmp22884_ = 5
+                if (Str.equals(s26359_.nn(0xb93f537)?, Object { r: S_tlc2_module_Bags_CopiesIn.r }, vm, mut th)?) {
+                    tmp26359_ = 5
                 }
             }
             1359203247 => {
-                if (Str.equals(s22884_.nn(0xb93f537)?, Object { r: S_tlc2_module_Bags_BagUnion.r }, vm, mut th)?) {
-                    tmp22884_ = 6
+                if (Str.equals(s26359_.nn(0xb93f537)?, Object { r: S_tlc2_module_Bags_BagUnion.r }, vm, mut th)?) {
+                    tmp26359_ = 6
                 }
             }
             1353385258 => {
-                if (Str.equals(s22884_.nn(0xb93f537)?, Object { r: S_tlc2_module_Bags_BagOfAll.r }, vm, mut th)?) {
-                    tmp22884_ = 7
+                if (Str.equals(s26359_.nn(0xb93f537)?, Object { r: S_tlc2_module_Bags_BagOfAll.r }, vm, mut th)?) {
+                    tmp26359_ = 7
                 }
             }
             _ => {}
         }
-        match tmp22884_ {
+        match tmp26359_ {
             0 | 1 | 2 | 3 => {
                 let sf = th.open(6, 6, vm)?
                 Filled.pairs(Filled.kinds(Filled.arguments(Value { r: a.at(0, 0x6ee3840, vm)? }.keep(sf, 0, vm), vm, mut th)?.keep(sf, 1, vm), vm, mut th)?.keep(sf, 5, vm), Filled.kinds(Filled.arguments(Value { r: a.at(1, 0x6ee3840, vm)? }.keep(sf, 2, vm), vm, mut th)?.keep(sf, 3, vm), vm, mut th)?.keep(sf, 4, vm), vm, mut th)?
@@ -1424,13 +1533,13 @@ pub fn Filled.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     Filled.quiet_set(ThreadLocal.withInitial(Supplier { r: Filled_L1.new(vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, vm)
     th.sp = sf; return ()
 }
-@inline(always) pub fn Filled.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(3534) { return vm }; Filled.start(vm, mut th)?; vm }
+@inline(always) pub fn Filled.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(3546) { return vm }; Filled.start(vm, mut th)?; vm }
 @cold pub fn Filled.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if !initBegin(3534, C_Filled, vm, mut th)? { return () }
+    if !initBegin(3546, C_Filled, vm, mut th)? { return () }
     try {
         Filled.clinit(vm, mut th)?
-    } catch { e => { fail initFailed(3534, C_Filled, e, vm, mut th) } }
-    initEnd(3534, vm)
+    } catch { e => { fail initFailed(3546, C_Filled, e, vm, mut th) } }
+    initEnd(3546, vm)
 }
 
 // java.util.function.Supplier for tlc2.value.impl.Filled.lambda$static$0()[I

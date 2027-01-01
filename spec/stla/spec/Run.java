@@ -100,7 +100,7 @@ public final class Run {
   public static Run of(Tool tool, tlc2.util.IStateWriter all, Worker w, boolean plain, tlc2.tool.liveness.ILiveCheck live) {
     Run r = of(tool, all);
     // No symmetry and no view: then the fingerprint is that of the values of the variables, one after the other.
-    if (r == null) return r; r.worker = w;
+    if (r == null) return r; r.worker = w; Nests.states(() -> w.ready() ? w.generated() : 0);
     r.constrained = tool.getModelConstraints().length + tool.getActionConstraints().length > 0;
     // With temporal properties, the store can have the states. Outside of it all of them are up to TLC, which needs them for its graph.
     if (live instanceof Live && ((Live) live).possible && silent(all) && TLCState.Empty instanceof TLCStateMut && r.done != null && (!((Live) live).keyed || r.keyed())) { r.live = (Live) live; r.host = w; r.alone = r.constrained; return r; }

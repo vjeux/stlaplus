@@ -210,6 +210,7 @@ private static void main(Class<?> c, String[] args) throws Throwable {
   @Fx("gc") static native char[] grow(char[] v, int n, int size);
   @Fx("vm") static native boolean same(char[] a, char[] b);
   @Fx("vm") static native int hash(char[] v);
+  @Fx("vm io") static native int index(char[] v, int n, char[] s, int m, int from);
   @Fx("gc") static native char[] decode(byte[] b, int off, int n);
   @Fx("gc") static native byte[] encode(char[] v, int off, int n);
 

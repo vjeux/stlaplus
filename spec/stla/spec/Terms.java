@@ -366,28 +366,43 @@ final class Terms {
   /** Whether a value of a state can have such a word. TLC has listed it, or could do so at any time and nobody would notice. */
   static boolean keeps(Value v) {
     if (Compiler.plain(v)) return true; if (v instanceof TupleValue) return keeps(((TupleValue) v).elems); if (v instanceof RecordValue) return v.isNormalized() && keeps(((RecordValue) v).values); if (v instanceof FcnRcdValue) return v.isNormalized() && keeps(((FcnRcdValue) v).values) && (((FcnRcdValue) v).domain == null || keeps(((FcnRcdValue) v).domain));
-    if (v instanceof SetEnumValue) return v.isNormalized() && keeps(((SetEnumValue) v).elems.toArray()); Object[] p = ways(v); if (p == null || waits(v) || !calm(p)) return false; try { for (int i = 1; i < p.length; i++) settled((Value) p[i]); return !Compiler.more(v, WRITTEN_MOST); } catch (RuntimeException | StackOverflowError e) { return false; }
+    if (v instanceof SetEnumValue) return v.isNormalized() && keeps(((SetEnumValue) v).elems.toArray()); Object[] p = ways(v); if (p == null || Nests.none(v, null, false) || waits(v) || !calm(p)) return false; try { boolean few = Nests.parts(v, SMALL + 1, null) <= SMALL; for (int i = 1; i < p.length; i++) if (few) settled((Value) p[i], null); else if (!copies((Value) p[i])) return false; return !Compiler.more(v, WRITTEN_MOST); } catch (RuntimeException | StackOverflowError e) { return false; }
+  }
+  /** Up to so many parts it is tried whether they can be copied. This is asked for each state that TLC does before there is a store, and a set can have a part more each time. */ private static final int SMALL = 100;
+  /** Whether `settled` can copy it, as far as its class says that. */
+  private static boolean copies(Value v) {
+    if (Compiler.plain(v)) return true; if (v instanceof SetPredValue) return tlc2.TLCGlobals.expand && tlc2.value.impl.Filled.itself(v) && copies(((SetPredValue) v).inVal); if (v instanceof FcnRcdValue && ((FcnRcdValue) v).domain != null) for (Value x : ((FcnRcdValue) v).domain) if (!copies(x)) return false;
+    Value[] l = v instanceof SetEnumValue ? ((SetEnumValue) v).elems.toArray() : v instanceof FcnRcdValue ? ((FcnRcdValue) v).values : v instanceof TupleValue || v instanceof RecordValue || ways(v) != null ? tlc2.value.impl.Filled.parts(v) : null; if (l == null) return false; for (Value x : l) if (!copies(x)) return false; return true;
   }
   private static boolean calm(Object[] p) { for (int i = 1; i < p.length; i++) if (!tlc2.value.impl.Filled.calm((Value) p[i])) return false; return true; }
+  /** The same for somebody who has the sets of the states: one that stands in a state has its number, and so all that it is made of was looked at. */
+  private boolean calm1(Object[] p) { for (int i = 1; i < p.length; i++) { Value x = (Value) p[i]; if ((x instanceof SetPredValue || !own(x)) && !tlc2.value.impl.Filled.calm(x, calms)) return false; } return true; }
+  private final java.util.Set<Value> calms = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
   private static boolean keeps(Value[] l) { for (Value v : l) if (!keeps(v)) return false; return true; }
   /**
    * A part of such a set as another object, with all lists in it sorted. As soon as TLC has listed the whole, it only asks the parts what is in them. It gets the same answer from a list in any order, and fails for the same values: neighbors in a sorted list were compared, so
-   * a value that can't be compared with one of them can't be compared with the others either. A filter with a list is that list. One without goes by its condition, and that can be about anything: then the set has no number.
+   * a value that can't be compared with one of them can't be compared with the others either. A filter with a list is that list. One without goes by its condition, and that can be about anything: then the set has no number. `t`: a set of its states stays the same object: TLC has listed it, and it has a number.
    */
-  private static Value settled(Value v) {
-    if (Compiler.plain(v)) return v; if (v instanceof TupleValue) return new TupleValue(settled(((TupleValue) v).elems)); if (v instanceof RecordValue) return new RecordValue(((RecordValue) v).names.clone(), settled(((RecordValue) v).values), false).normalize();
-    if (v instanceof FcnRcdValue) { FcnRcdValue f = (FcnRcdValue) v; return f.intv != null ? new FcnRcdValue(f.intv, settled(f.values)) : new FcnRcdValue(settled(f.domain), settled(f.values), false).normalize(); } if (v instanceof SetEnumValue) return new SetEnumValue(settled(((SetEnumValue) v).elems.toArray()), false).normalize();
-    if (v instanceof SetPredValue && tlc2.TLCGlobals.expand && tlc2.value.impl.Filled.itself(v)) return settled(((SetPredValue) v).inVal); if (v instanceof SubsetValue && !(v instanceof KSubsetValue)) return new SubsetValue(settled(((SubsetValue) v).set)); if (v instanceof UnionValue) return new UnionValue(settled(((UnionValue) v).set));
-    if (v instanceof SetCupValue) return new SetCupValue(settled(((SetCupValue) v).set1), settled(((SetCupValue) v).set2)); if (v instanceof SetCapValue) return new SetCapValue(settled(((SetCapValue) v).set1), settled(((SetCapValue) v).set2)); if (v instanceof SetDiffValue) return new SetDiffValue(settled(((SetDiffValue) v).set1), settled(((SetDiffValue) v).set2));
-    if (v instanceof SetOfFcnsValue) return new SetOfFcnsValue(settled(((SetOfFcnsValue) v).domain), settled(((SetOfFcnsValue) v).range)); if (v instanceof SetOfRcdsValue) return new SetOfRcdsValue(((SetOfRcdsValue) v).names.clone(), settled(((SetOfRcdsValue) v).values), true); if (v instanceof SetOfTuplesValue) return new SetOfTuplesValue(settled(((SetOfTuplesValue) v).sets)); throw no();
+  private static Value settled(Value v, Terms t) {
+    if (Compiler.plain(v) || t != null && !(v instanceof SetPredValue) && t.own(v)) return v; if (v instanceof TupleValue) return new TupleValue(settled(((TupleValue) v).elems, t)); if (v instanceof RecordValue) { RecordValue r = ((RecordValue) v).snapshot(); return new RecordValue(r.names.clone(), settled(r.values, t), false).normalize(); }
+    if (v instanceof FcnRcdValue) { FcnRcdValue f = ((FcnRcdValue) v).snapshot(); return f.intv != null ? new FcnRcdValue(f.intv, settled(f.values, t)) : new FcnRcdValue(settled(f.domain, t), settled(f.values, t), false).normalize(); } if (v instanceof SetEnumValue) return new SetEnumValue(settled(((SetEnumValue) v).elems.toArray(), t), false).normalize();
+    if (v instanceof SetPredValue && tlc2.TLCGlobals.expand && tlc2.value.impl.Filled.itself(v)) return settled(((SetPredValue) v).inVal, t); if (v instanceof SubsetValue && !(v instanceof KSubsetValue)) return new SubsetValue(settled(((SubsetValue) v).set, t)); if (v instanceof UnionValue) return new UnionValue(settled(((UnionValue) v).set, t));
+    if (v instanceof SetCupValue) return new SetCupValue(settled(((SetCupValue) v).set1, t), settled(((SetCupValue) v).set2, t)); if (v instanceof SetCapValue) return new SetCapValue(settled(((SetCapValue) v).set1, t), settled(((SetCapValue) v).set2, t)); if (v instanceof SetDiffValue) return new SetDiffValue(settled(((SetDiffValue) v).set1, t), settled(((SetDiffValue) v).set2, t));
+    if (v instanceof SetOfFcnsValue) return new SetOfFcnsValue(settled(((SetOfFcnsValue) v).domain, t), settled(((SetOfFcnsValue) v).range, t)); if (v instanceof SetOfRcdsValue) return new SetOfRcdsValue(((SetOfRcdsValue) v).names.clone(), settled(((SetOfRcdsValue) v).values, t), true); if (v instanceof SetOfTuplesValue) return new SetOfTuplesValue(settled(((SetOfTuplesValue) v).sets, t)); throw no();
   }
-  private static Value[] settled(Value[] l) { Value[] r = new Value[l.length]; for (int i = 0; i < r.length; i++) r[i] = settled(l[i]); return r; }
+  private static Value[] settled(Value[] l, Terms t) { Value[] r = new Value[l.length]; for (int i = 0; i < r.length; i++) r[i] = settled(l[i], t); return r; }
   /** The set of a state is one that TLC has listed: a copy of it has no list, and in another order it could look as if it made a difference. A filter is its list by then. */
-  private int part(Value v) { Integer f = written && !(v instanceof SetPredValue) ? own.get(v) : null; if (f != null) return f; try { return number(settled(v)); } catch (Full | Code.Ask e) { throw e; } catch (RuntimeException e) { throw no(); } }
+  private int part(Value v) { Integer f = v instanceof SetPredValue ? null : mine(v); if (f != null) return f; boolean o = copied; try { Value c = o ? v : settled(v, this); copied = true; return number(c); } catch (Full | Code.Ask e) { throw e; } catch (RuntimeException e) { throw no(); } finally { copied = o; } }
+  /** Whether what gets a number now is such a copy already: then nobody has to copy, count or look at the levels in it once more. */ private boolean copied;
   private int written(Value v) {
-    Object[] p = ways(v); if (p == null || !calm(p) || (viewed || opening) && waits(v)) throw no(); try { if (Compiler.more(v, WRITTEN_MOST)) throw no(); v.fingerPrint(FP64.New()); } catch (RuntimeException e) { throw no(); }
-    Value l = Questions.list(v); if (l == null || !(l instanceof SetEnumValue)) throw no(); boolean o = keeping; keeping = false; int f; try { f = number(l); } finally { keeping = o; }
-    long[] w = new long[p.length + 1]; w[0] = word(f); w[1] = (Integer) p[0]; for (int i = 1; i < p.length; i++) w[1 + i] = word(part((Value) p[i])); int r = add(WRITTEN, count(f), w), i = (int) (cell(r, 0) >>> 32); sizes.put(r, p.length - 1); if (values[i] == null) { values[i] = v; own.put(v, r); if (stays == stay.length) stay = Arrays.copyOf(stay, 2 * stays); if (stays > 0 && stay[stays - 1] >= i) throw new IllegalStateException("a set that TLC keeps as it was written, twice"); stay[stays++] = i; } written = true; return r;
+    Object[] p = ways(v); if (p == null || !copied && Nests.none(v, this, true)) throw no();
+    // For a copy this is asked before the parts have lists, from the outermost level on, and for each level once.
+    try { if (!calm1(p)) throw no(); } finally { if (!copied) calms.clear(); } if ((viewed || opening) && waits(v)) throw no();
+    // The parts come first. They have lists and numbers then, so each level costs what is new in it. A state can come with hundreds of levels at once: those that TLC has done before there was code.
+    int[] of = new int[p.length]; for (int i = 1; i < p.length; i++) of[i] = part((Value) p[i]);
+    try { if (Compiler.more(v, WRITTEN_MOST)) throw no(); v.fingerPrint(FP64.New()); } catch (RuntimeException e) { throw no(); }
+    Value l = Questions.list(v, viewed ? null : this); if (l == null || !(l instanceof SetEnumValue)) throw no(); boolean o = keeping; keeping = false; int f; try { f = number(l); } finally { keeping = o; }
+    long[] w = new long[p.length + 1]; w[0] = word(f); w[1] = (Integer) p[0]; for (int i = 1; i < p.length; i++) w[1 + i] = word(of[i]); int r = add(WRITTEN, count(f), w), i = (int) (cell(r, 0) >>> 32); sizes.put(r, p.length - 1); if (values[i] == null) { int k = Nests.parts(v, Nests.MOST, this); values[i] = v; own.put(v, r); nests.put(r, k); if (stays == stay.length) stay = Arrays.copyOf(stay, 2 * stays); if (stays > 0 && stay[stays - 1] >= i) throw new IllegalStateException("a set that TLC keeps as it was written, twice"); stay[stays++] = i; } else if (given || copied) { members += 8 + count(f); if (members > ALSO) { also.clear(); lost.clear(); members = 8 + count(f); } also.put(v, r); } written = true; return r;
   }
   /** The same for a filter whose members are there, as a set with a list. */
   long filtered(int f) {
@@ -405,7 +420,16 @@ final class Terms {
   }
   private int[] lists1 = new int[0];
   /** TLC's objects in the states: whoever gets one of them has the set of a state, and TLC has listed that. */
-  private final Map<Value, Integer> own = new IdentityHashMap<>(); boolean own(Value v) { return written && own.containsKey(v); }
+  private final Map<Value, Integer> own = new IdentityHashMap<>(); boolean own(Value v) { return mine(v) != null; }
+  /** Others that are equal to one of them: TLC's own states can have several, and the next state has the same object in its set again. As soon as they have more than so many members together, all of them are forgotten: TLC needs them no more. */
+  private final Map<Value, Integer> also = new IdentityHashMap<>(); private static final int ALSO = 1 << 18; private long members; private boolean given;
+  private Integer mine(Value v) { if (!written) return null; Integer f = own.get(v); return f != null || also.isEmpty() ? f : also.get(v); }
+  /** The word of a value in a state of TLC's own. TLC has listed all sets in it. */
+  long given(Value v) { boolean o = given; given = !viewed; try { return kept(v); } finally { given = o; } }
+  /** For `Nests`: how many new ones it has just found, what those with many of them have cost, and whether that is too much. */ int fresh; long work; boolean tired;
+  /** How many others stand in one of them, see `Nests`; 0 if it is none. */
+  int nests(Value v) { Integer f = mine(v); return f == null ? 0 : nests.getOrDefault(f, 1); } private final Map<Integer, Integer> nests = new HashMap<>();
+  /** What `Questions.loses` has said about them. */ final Map<Value, Boolean> lost = new IdentityHashMap<>();
   /** How many parts it has. */
   private int parts(int f) { if (base != null) throw no(); return sizes.get(f); } private final Map<Integer, Integer> sizes = new HashMap<>();
   /** The set with a list that a set is equal to. */
@@ -417,7 +441,7 @@ final class Terms {
     if (v instanceof ModelValue) { if (models == null) models = ModelValue.mvs; if (((ModelValue) v).index >= models.length) throw no(); return atom(MOD, ((ModelValue) v).index); }
     if (v instanceof IntervalValue) { if (Shape.wide(v)) throw no(); return range(((IntervalValue) v).low, ((IntervalValue) v).high); }
     if (v instanceof TupleValue) { Value[] e = ((TupleValue) v).elems; int[] p = new int[e.length]; for (int i = 0; i < p.length; i++) p[i] = number(e[i]); return tuple(TUPLE, p, p.length); }
-    if (written) { Integer f = own.get(v); if (f != null) return f; } if (keeping && ways(v) != null) return written(v); if (!v.isNormalized()) throw no();
+    Integer had = mine(v); if (had != null) return had; if (keeping && ways(v) != null) return written(v); if (!v.isNormalized()) throw no();
     if (v instanceof SetEnumValue) { ValueVec l = ((SetEnumValue) v).elems; int m = l.size(); int[] p = new int[m]; for (int i = 0; i < m; i++) p[i] = number(l.elementAt(i)); return tuple(SET, p, m); }
     if (v instanceof RecordValue) { RecordValue r = (RecordValue) v; int m = r.names.length; int[] d = new int[m], p = new int[m]; for (int i = 0; i < m; i++) { if (kept.wide(r.names[i])) throw no(); d[i] = kept.add(r.names[i]); p[i] = number(r.values[i]); } return function(RECORD, d, p); }
     if (v instanceof FcnRcdValue) {

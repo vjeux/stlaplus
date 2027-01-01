@@ -56,7 +56,7 @@ public final class Host {
     int fd = Sys.open(path, 0x10000, 0);
     if (fd < 0) return null;
     List<String> l = new ArrayList<>();
-    byte[] b = new byte[32768];
+    byte[] b = new byte[8192];
     for (int n; (n = Sys.getdents(fd, b)) > 0; ) for (int i = 0; i < n; ) {
       int size = b[i + 16] & 0xff | (b[i + 17] & 0xff) << 8, e = i + 19;
       while (b[e] != 0) e++;

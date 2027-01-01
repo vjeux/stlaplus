@@ -43,14 +43,16 @@ public final class Filled {
    * Whether nobody can notice if TLC lists this set, or something that it is made of. If S is a part of a set in a state, as in [a : S], TLC lists S as soon as somebody compares that set, counts it or prints it. S can be the object of a constant itself, and then x' \in S takes other
    * members from then on. The row of a state doesn't know whose object S is. So such a set only gets a row if it makes no difference for all of its parts.
    */
-  public static boolean calm(Value v) {
-    if (stla.spec.Engine.listed(v)) return true; boolean both = v instanceof SetCupValue || v instanceof SetCapValue || v instanceof SetDiffValue || v instanceof UnionValue; if (both && itself(v)) return true;
-    if (v instanceof SetPredValue) return itself(v) && calm(((SetPredValue) v).inVal); Value[] l = v instanceof SetEnumValue ? ((SetEnumValue) v).elems.toArray() : v instanceof FcnRcdValue ? ((FcnRcdValue) v).values : parts(v);
-    if (v instanceof SetEnumValue || v instanceof FcnRcdValue || v instanceof RecordValue) { if (!v.isNormalized() || v instanceof FcnRcdValue && ((FcnRcdValue) v).domain != null && !calm(((FcnRcdValue) v).domain)) return false; }
+  public static boolean calm(Value v) { return calm(v, null); }
+  /** `seen`: those that are known to be like that, if somebody asks for a part after the whole. */
+  public static boolean calm(Value v, java.util.Set<Value> seen) {
+    if (stla.spec.Engine.listed(v) || seen != null && seen.contains(v)) return true; boolean both = v instanceof SetCupValue || v instanceof SetCapValue || v instanceof SetDiffValue || v instanceof UnionValue; if (both && itself(v)) return true;
+    if (v instanceof SetPredValue) return itself(v) && calm(((SetPredValue) v).inVal, seen); Value[] l = v instanceof SetEnumValue ? ((SetEnumValue) v).elems.toArray() : v instanceof FcnRcdValue ? ((FcnRcdValue) v).values : parts(v);
+    if (v instanceof SetEnumValue || v instanceof FcnRcdValue || v instanceof RecordValue) { if (!v.isNormalized() || v instanceof FcnRcdValue && ((FcnRcdValue) v).domain != null && !calm(((FcnRcdValue) v).domain, seen)) return false; }
     else if (!(v instanceof TupleValue)) { if (!(both || v instanceof SubsetValue || v instanceof SetOfFcnsValue || v instanceof SetOfRcdsValue || v instanceof SetOfTuplesValue) || !itself(v) && !stla.spec.Engine.ordered(v)) return false; }
-    return calm(l);
+    boolean r = calm(l, seen); if (r && seen != null) seen.add(v); return r;
   }
-  private static boolean calm(Value[] l) { for (Value x : l) if (!calm(x)) return false; return true; }
+  private static boolean calm(Value[] l, java.util.Set<Value> seen) { for (Value x : l) if (!calm(x, seen)) return false; return true; }
   /** Lists in `a` what is listed in `b`. Both come from the same expression. For whoever goes through a copy and wants the members as they come in TLC's own object now: in order, and each only once. */
   public static void follow(Value a, Value b) {
     if (a == b || a.getClass() != b.getClass()) return; if (!stla.spec.Engine.listed(b) && more(b, a) && (itself(b) || b instanceof FcnLambdaValue && ((FcnLambdaValue) b).fcnRcd != null) && !(itself(a) || a instanceof FcnLambdaValue && ((FcnLambdaValue) a).fcnRcd != null)) { if (a instanceof FcnLambdaValue) a.toFcnRcd(); else a.fingerPrint(tlc2.util.FP64.New()); }
@@ -63,16 +65,20 @@ public final class Filled {
     if (v instanceof SetPredValue) return ((SetPredValue) v).inVal instanceof SetEnumValue; if (v instanceof SetOfFcnsValue) return there(((SetOfFcnsValue) v).fcnSet); if (v instanceof SetOfRcdsValue) return there(((SetOfRcdsValue) v).rcdSet);
     if (v instanceof SetOfTuplesValue) return there(((SetOfTuplesValue) v).tupleSet); return v instanceof SubsetValue && there(((SubsetValue) v).pset);
   }
+  /** How many members the list of a set has that TLC keeps as it was written; -1 if it has none. */
+  public static int size(Value v) { SetEnumValue s = v instanceof SetCupValue ? ((SetCupValue) v).cupSet : v instanceof SetCapValue ? ((SetCapValue) v).capSet : v instanceof SetDiffValue ? ((SetDiffValue) v).diffSet : v instanceof UnionValue ? ((UnionValue) v).realSet : null; return there(s) ? s.elems.size() : -1; }
   private static boolean more(Value[] a, Value[] b) { if (a.length != b.length) return any(a); for (int i = 0; i < a.length; i++) if (more(a[i], b[i])) return true; return false; }
   /**
    * Whether nobody can notice any more if TLC lists this set, to compare it or to count its members: it has a list, or its members come in order and each once as it was written. There must be no filter in it, since a value is looked up in a filter in another way
    * once that has a list. To compare or count one of the last kinds, TLC does the same with what it is made of.
    */
-  public static boolean still(Value v) {
+  public static boolean still(Value v) { return still(v, null); }
+  /** `own`: the sets that stand in states, and have a list for certain. What is made of them is looked at as TLC has it. */
+  public static boolean still(Value v, java.util.function.Predicate<Value> own) {
     if (stla.spec.Engine.listed(v)) return true; boolean both = v instanceof SetCupValue || v instanceof SetCapValue || v instanceof SetDiffValue || v instanceof UnionValue;
     if (v instanceof SetCupValue && ((SetCupValue) v).cupSet != null || v instanceof SetCapValue && ((SetCapValue) v).capSet != null || v instanceof SetDiffValue && ((SetDiffValue) v).diffSet != null || v instanceof UnionValue && ((UnionValue) v).realSet != null) return true;
     if (!(both || v instanceof SubsetValue || v instanceof SetOfFcnsValue || v instanceof SetOfRcdsValue || v instanceof SetOfTuplesValue)) return false;
-    if (!both) for (Value x : parts(v)) if (!still(x)) return false; return stla.spec.Engine.ordered(v);
+    if (!both) for (Value x : parts(v)) if (!still(x, own)) return false; return stla.spec.Engine.ordered(v, own);
   }
   /**
    * Whether nobody can notice that TLC goes through this set, as far as it lists something for that. To go through SUBSET S, TLC counts the members of S first, and so S gets a list. A set that is made of SUBSET S goes through it, too, and so does the search for the members of
@@ -89,9 +95,10 @@ public final class Filled {
   public static Value open(Value v) {
     if (v instanceof FcnLambdaValue) { FcnLambdaValue f = (FcnLambdaValue) v; return f.fcnRcd == null || f.fcnRcd.values.length == 0 && f.getParams().length() > 1 ? v : open(f.fcnRcd); }
     if (v instanceof TupleValue) { Value[] l = ((TupleValue) v).elems, r = open(l); return r == l ? v : new TupleValue(r); }
-    if (v instanceof RecordValue) { RecordValue x = (RecordValue) v; Value[] r = open(x.values); return r == x.values ? v : new RecordValue(x.names, r, x.isNormalized()); }
-    if (v instanceof FcnRcdValue) { FcnRcdValue f = (FcnRcdValue) v; Value[] r = open(f.values), d = f.domain == null ? null : open(f.domain); return r == f.values && d == f.domain ? v : f.intv != null ? new FcnRcdValue(f.intv, r) : new FcnRcdValue(d, r, f.isNormalized()); }
-    if (v instanceof SetEnumValue) { Value[] l = ((SetEnumValue) v).elems.toArray(), r = open(l); return r == l ? v : new SetEnumValue(r, v.isNormalized()); }
+    // If one of these isn't sorted yet, the new one gets lists of its own: whoever sorts it moves them where they stand, and else the other one would have the names in a new order and the values in the old one.
+    if (v instanceof RecordValue) { RecordValue x = ((RecordValue) v).snapshot(); Value[] r = open(x.values); return r == x.values ? v : new RecordValue(x.names, r, x.isNormalized()); }
+    if (v instanceof FcnRcdValue) { FcnRcdValue f = ((FcnRcdValue) v).snapshot(); Value[] r = open(f.values), d = f.domain == null ? null : open(f.domain); return r == f.values && d == f.domain ? v : f.intv != null ? new FcnRcdValue(f.intv, r) : new FcnRcdValue(d, r, f.isNormalized()); }
+    if (v instanceof SetEnumValue) { boolean n = v.isNormalized(); Value[] l = ((SetEnumValue) v).elems.toArray(), r = open(l); return r == l ? v : new SetEnumValue(r, n); } // first whether it is sorted, then the list: another worker can put the sorted one there in between
     return v;
   }
   private static Value[] open(Value[] l) { Value[] r = l; for (int i = 0; i < l.length; i++) { Value x = open(l[i]); if (x != l[i]) { if (r == l) r = l.clone(); r[i] = x; } } return r; }
@@ -100,18 +107,33 @@ public final class Filled {
   /** Whether a set that is an object in Java is one of TLC's own: Nat, Int, STRING, Any or Seq(S). Nobody notices when somebody looks for something in one of these. A class of the user can count that, print something, or say something else each time, also one that extends one of these. */
   public static boolean own(Value v) { if (!(v instanceof UserValue)) return false; Class<?> c = ((UserValue) v).userObj.getClass(); return c == tlc2.module.Naturals.class || c == tlc2.module.Integers.class || c == tlc2.module.Strings.class || c == tlc2.module.AnySet.class || c == tlc2.module.Sequences.class; }
   /** The same value with objects of its own, so that nothing in the one that TLC has is listed or sorted if somebody asks this one. Null if there is something in it that can't be copied. */
-  public static Value copy(Value v) {
+  public static Value copy(Value v) { return repeats(v) ? null : copy1(v); }
+  private static Value copy1(Value v) {
     if (v instanceof IntValue || v instanceof StringValue || v instanceof ModelValue || v instanceof BoolValue || v instanceof IntervalValue || v instanceof UserValue && range(v) == null) return v; Value[] l;
-    if (v instanceof FcnLambdaValue) { FcnLambdaValue f = (FcnLambdaValue) v; if (f.fcnRcd != null) return copy(f.fcnRcd); return !f.getCon().isEmpty() || f.held().length > 0 || (l = copy(((FcnParams) f.getParams()).domains)) == null ? null : f.over(l); }
-    if (v instanceof TupleValue) return (l = copy(((TupleValue) v).elems)) == null ? null : new TupleValue(l); if (v instanceof RecordValue) return (l = copy(((RecordValue) v).values)) == null ? null : new RecordValue(((RecordValue) v).names.clone(), l, v.isNormalized());
-    if (v instanceof FcnRcdValue) { FcnRcdValue f = (FcnRcdValue) v; if ((l = copy(f.values)) == null) return null; if (f.intv != null) return new FcnRcdValue(f.intv, l); Value[] d = copy(f.domain); return d == null ? null : new FcnRcdValue(d, l, f.isNormalized()); }
-    if (v instanceof SetEnumValue) return (l = copy(((SetEnumValue) v).elems.toArray())) == null ? null : new SetEnumValue(l, v.isNormalized()); if (v instanceof SetPredValue && ((SetPredValue) v).converted()) return copy(((SetPredValue) v).inVal);
-    if (v instanceof SetPredValue) { SetPredValue p = (SetPredValue) v; Value s = !p.con.isEmpty() ? null : copy(p.inVal); return s == null ? null : new SetPredValue(p.vars, s, p.pred, p.tool, p.con, p.state, p.pstate, p.control); }
-    if ((l = copy(parts(v))) == null || l.length == 0) return null;
+    if (v instanceof FcnLambdaValue) { FcnLambdaValue f = (FcnLambdaValue) v; if (f.fcnRcd != null) return copy1(f.fcnRcd); return !f.getCon().isEmpty() || f.held().length > 0 || (l = copy1(((FcnParams) f.getParams()).domains)) == null ? null : f.over(l); }
+    if (v instanceof TupleValue) return (l = copy1(((TupleValue) v).elems)) == null ? null : new TupleValue(l); if (v instanceof RecordValue) { RecordValue r = ((RecordValue) v).snapshot(); return (l = copy1(r.values)) == null ? null : new RecordValue(r.names.clone(), l, r.isNormalized()); }
+    if (v instanceof FcnRcdValue) { FcnRcdValue f = ((FcnRcdValue) v).snapshot(); if ((l = copy1(f.values)) == null) return null; if (f.intv != null) return new FcnRcdValue(f.intv, l); Value[] d = copy1(f.domain); return d == null ? null : new FcnRcdValue(d, l, f.isNormalized()); }
+    if (v instanceof SetEnumValue) { boolean n = v.isNormalized(); return (l = copy1(((SetEnumValue) v).elems.toArray())) == null ? null : new SetEnumValue(l, n); } if (v instanceof SetPredValue && ((SetPredValue) v).converted()) return copy1(((SetPredValue) v).inVal);
+    if (v instanceof SetPredValue) { SetPredValue p = (SetPredValue) v; Value s = !p.con.isEmpty() ? null : copy1(p.inVal); return s == null ? null : new SetPredValue(p.vars, s, p.pred, p.tool, p.con, p.state, p.pstate, p.control); }
+    if ((l = copy1(parts(v))) == null || l.length == 0) return null;
     if (v instanceof SubsetValue && !(v instanceof KSubsetValue)) return new SubsetValue(l[0]); if (v instanceof UnionValue) return new UnionValue(l[0]); if (v instanceof SetCupValue) return new SetCupValue(l[0], l[1]); if (v instanceof SetCapValue) return new SetCapValue(l[0], l[1]); if (v instanceof SetDiffValue) return new SetDiffValue(l[0], l[1]);
     if (v instanceof SetOfFcnsValue) return new SetOfFcnsValue(l[0], l[1]); if (v instanceof SetOfRcdsValue) return new SetOfRcdsValue(((SetOfRcdsValue) v).names.clone(), l, true); return v instanceof SetOfTuplesValue ? new SetOfTuplesValue(l) : null;
   }
-  private static Value[] copy(Value[] l) { Value[] r = new Value[l.length]; for (int i = 0; i < r.length; i++) if ((r[i] = copy(l[i])) == null) return null; return r; }
+  private static Value[] copy1(Value[] l) { Value[] r = new Value[l.length]; for (int i = 0; i < r.length; i++) if ((r[i] = copy1(l[i])) == null) return null; return r; }
+  /**
+   * Whether the same sets stand in a value so often that nobody can go through it part by part: with `F(k) == LET x == F(k - 1) IN x \\cup x`, F(30) is made of 30 objects, and of a billion if each one counts where it stands. TLC lists each of them once. Everybody here who copies such a value, or looks at all of its parts, would come to no end, so TLC does everything then.
+   * Only the sets that TLC keeps as they were written are remembered: through a tuple that has the same tuple in it twice, TLC itself goes twice. This asks without writing down anything about the value: whoever uses `Engine.listed` for it marks a value of the user's as one that is made well, before `Claims` has looked at it.
+   */
+  public static boolean repeats(final Value v) {
+    final java.util.Map<Value, Long> all = new java.util.IdentityHashMap<>(); final long[] looks = {0}; try { final long n = size(v, all, looks); return n > TIMES && n / 8 > looks[0]; } catch (final RuntimeException | StackOverflowError e) { return false; } // a list that isn't there, for example
+  }
+  private static final long TIMES = 1 << 16;
+  private static long size(final Value v, final java.util.Map<Value, Long> all, final long[] looks) {
+    looks[0]++; if (v == null || v instanceof IntValue || v instanceof StringValue || v instanceof BoolValue || v instanceof ModelValue || v instanceof IntervalValue || Itself.plain(v)) return 1;
+    final boolean list = v instanceof SetEnumValue, nested = v instanceof Enumerable && !list; if (nested) { final Long k = all.get(v); if (k != null) return k; all.put(v, 1L); }
+    long n = 1; for (final Value x : list ? ((SetEnumValue) v).elems.toArray() : v instanceof FcnRcdValue ? ((FcnRcdValue) v).values : parts(v)) n = Math.min(1L << 40, n + size(x, all, looks));
+    if (v instanceof FcnRcdValue && ((FcnRcdValue) v).domain != null) for (final Value x : ((FcnRcdValue) v).domain) n = Math.min(1L << 40, n + size(x, all, looks)); if (nested) all.put(v, n); return n;
+  }
   /** What TLC works out each time that somebody looks for something in this filter; null if it has a list. */
   public static tla2sany.semantic.SemanticNode condition(SetPredValue v) { return v.converted() ? null : v.pred; }
   /** What a value that TLC does not list is made of; always in the same order. */

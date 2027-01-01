@@ -201,6 +201,8 @@ public final class Charset implements Comparable<Charset> {
   private static void four(byte[] b, int n, int x, boolean little) { for (int j = 0; j < 4; j++) b[n + j] = (byte) (x >> 8 * (little ? j : 3 - j)); }
 
   public byte[] encode(char[] v, int off, int n) {
+    // Names of files go this way all the time.
+    if (kind == LATIN1) { byte[] b = new byte[n]; int i = 0; while (i < n && v[off + i] < 256) { b[i] = (byte) v[off + i]; i++; } if (i == n) return b; }
     if (kind == UTF8) return new String(v, off, n).getBytes(StandardCharsets.UTF_8);
     if (!canEncode()) throw new UnsupportedOperationException();
     byte[] b = new byte[kind <= ASCII ? n : kind < MARK16 ? 2 * n : (int) Math.min((long) n * (kind <= LITTLE_MARK16 ? 2 : most) + (n > 0 ? 8 : 0), Integer.MAX_VALUE - 8)];
@@ -379,6 +381,7 @@ public final class Charset implements Comparable<Charset> {
   /** The most characters that so many bytes give. */
   int chars(int n) { return kind >= BIG16 && kind <= LITTLE_MARK16 ? (n + 1) / 2 : n; }
   public char[] decode(byte[] b, int off, int n) {
+    if (kind == LATIN1) { char[] v = new char[n]; for (int i = 0; i < n; i++) v[i] = (char) (b[off + i] & 0xff); return v; }
     if (kind == UTF8) return new String(b, off, n, StandardCharsets.UTF_8).toCharArray();
     char[] v = new char[chars(n)];
     int[] at = {off, 0, 0};

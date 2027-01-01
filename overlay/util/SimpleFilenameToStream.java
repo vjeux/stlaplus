@@ -239,7 +239,7 @@ public class SimpleFilenameToStream implements FilenameToStream {
 
 		final FileOutputStream fos = new FileOutputStream(sourceFile);
 
-		byte buf[] = new byte[1024];
+		byte buf[] = new byte[Math.max(1024, is.available())]; // sTLA+: the modules of the program come in one piece
 		int len;
 		while ((len = is.read(buf)) > 0) {
 			fos.write(buf, 0, len);
