@@ -83,7 +83,7 @@ final class Rows {
 
   long places() { return places; } int shift() { return shift; }
   /** An empty table with so many places, a power of 2. False if there is no memory for it; then the old one is still there. */
-  private boolean table(long n) { Blocks b = Blocks.of(n * 8); if (b == null) return false; if (!b.upto(n * 8)) { b.leave(); return false; } table = b; places = n; shift = 64 - Long.numberOfTrailingZeros(n); return true; }
+  private boolean table(long n) { Blocks b = Blocks.all(n * 8); if (b == null) return false; table = b; places = n; shift = 64 - Long.numberOfTrailingZeros(n); return true; }
   /** The same, and `move` brings what stands in the old one into the new one: their addresses, and where the new one is less. */
   interface Move { void move(long from, long places, long to, int shift); }
   boolean larger(long n, Move m) { Blocks old = table; long had = places; if (!table(n)) return false; m.move(old.at, had, table.at, shift); old.leave(); return true; }

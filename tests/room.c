@@ -84,7 +84,11 @@ int main(int n, char **a) {
   for (uint32_t i = 1; i < 40; i++) if (stla_fork(i, i % 4 == 0 ? 0 : (size_t) i * 8 << 20)) { wrong++; begun[0]++; }
   while (__atomic_load_n(&begun[0], __ATOMIC_SEQ_CST) < 39) SWAP(); for (int i = 1; i < 40; i++) if (begun[i] != 1) wrong++;
   Thread t[THREADS]; for (size_t i = 0; i < THREADS; i++) START(t[i], work, (void *) i); for (int i = 0; i < THREADS; i++) JOIN(t[i]);
-  // Without large pages, the heap and each new block say that they want none.
-  if (asks(h) != -1) { stla_commit((size_t) 1 << 28, 1); if (asks(h) != 1) wrong++; stla_commit((size_t) 1 << 28, 0); size_t b = stla_block(1 << 22); if (asks(h) || asks((char *) b)) wrong++; }
+  // The end of a block can want large pages. What is in front of it stays as it is, and it all goes back in one piece.
+  size_t end = stla_block(5 << 20); stla_large(end + (2 << 20), 3 << 20); for (int i = 0; i < 5 << 17; i++) stla_put64(end + i * 8, i + 1); for (int i = 0; i < 5 << 17; i++) if (stla_get64(end + i * 8) != (uint64_t) i + 1) wrong++;
+  if (asks(h) != -1 && (asks((char *) end) == 1 || asks((char *) end + (2 << 20) - 1) == 1 || asks((char *) end + (2 << 20)) != 1 || asks((char *) end + (5 << 20) - 1) != 1)) wrong++;
+  int there = asks((char *) end + (2 << 20)) == 1; stla_leave(end, 5 << 20);
+  // Without large pages, the heap and each new block say that they want none, also if somebody asks for them.
+  if (there || asks(h) != -1) { stla_commit((size_t) 1 << 28, 1); if (asks(h) != 1) wrong++; stla_commit((size_t) 1 << 28, 0); size_t b = stla_block(1 << 22); stla_large(b, 1 << 22); if (asks(h) || asks((char *) b)) wrong++; }
   printf("%lld uses, %lld wrong\n", uses, wrong); return wrong != 0;
 }

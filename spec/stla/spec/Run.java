@@ -82,7 +82,7 @@ public final class Run {
     for (Run r : line.runs) { if (all) l.addAll(r.done); r.done = all ? new ArrayList<>() : null; } return l;
   }
   /** `-Dstla.compile.alone=N`, for tests: the first worker does so many states alone as long as there is no store. If these are all, everything that TLC prints has to be the same as with one worker. */
-  private static final long ALONE = Long.getLong("stla.compile.alone", -1);
+  static final long ALONE = Long.getLong("stla.compile.alone", -1);
   /**
    * The others wait for the first store: for so many states, and so many nanoseconds. For most models it is there before they would have learnt anything, and they cost more than they do. After that time they begin, unless there are temporal
    * properties, where that would be the end of the store: then they wait longer.
@@ -282,7 +282,7 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
    */
   void release() throws java.io.IOException {
     if (!still()) return;
-    if (stored()) in.leave(); full = line.over = true; line.hope = false; if (live != null) live.release(); for (Run r : line.runs) r.off = true;
+    if (stored()) { if (in instanceof Store) ((Store) in).begins(); in.leave(); } full = line.over = true; line.hope = false; if (live != null) live.release(); for (Run r : line.runs) r.off = true;
     count("an error: the others go on"); line.release();
   }
   /** TLC's error for a state that may come from here, see {@link Exact}; null if it has to stay as it is. `r`: null if there is no code for the steps; the initial states can come from code all the same. */

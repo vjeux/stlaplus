@@ -958,6 +958,8 @@ final class Store implements States {
    * Gives everything to TLC: fingerprints, where each state came from, and the states that are still to be done, in order. The records in the
    * file are the same ones, at the same places, as if TLC had written them itself.
    */
+  /** Before TLC gets all states because of an error: the first state on the way to it, see `Beginning`. */
+  void begins() { if (mine == null) return; int k = mineRow; for (int p; k >= roots && (p = parent(k)) >= 0; ) k = p; if (k >= roots) return; long fp = prints(k, k + 1)[0]; TLCState s = state(k, TLCState.INIT_LEVEL, LATER, host.myGetId()); if (s.fingerPrint() == fp) start = new Beginning(engine.tool, fp, s); }
   @Override public void leave() throws IOException {
     if (live != null) live.settle();
     if (Run.COUNTS) Run.count(engine.terms.size() + ", " + size + " rows of " + width + " words, " + (size - head) + " of them wait");
@@ -1074,7 +1076,7 @@ final class Store implements States {
   private void give() throws IOException {
     for (Worker w : queue.workers) if (w != host && w.blank()) blank.add(w);
     rows.blind(); engine.terms.brief(); int me = host.myGetId(), read = pages[0]; turns = divide(); long x = 0; // that changes `pages`
-    int parts = size + PART - 1 >> BITS; there = Blocks.of(8L * size); if (there == null || !there.upto(8L * size)) throw new OutOfMemoryError(); long[][] prints = live == null ? null : new long[parts][]; // with a behavior graph, all fingerprints and rows are needed until the end
+    int parts = size + PART - 1 >> BITS; there = Blocks.all(8L * size); if (there == null) throw new OutOfMemoryError(); long[][] prints = live == null ? null : new long[parts][]; // with a behavior graph, all fingerprints and rows are needed until the end
     if (live == null) { still = new int[parts]; each(1); for (int p = 0; p < known >> BITS; p++) gone(p); }
     for (int lo = live == null ? known : 0, hi; lo < size; lo = hi) {
       hi = Math.min(size, (lo >> BITS) + MANY << BITS); long[] f = prints(lo, hi); if (prints != null) for (int p = lo >> BITS; p << BITS < hi; p++) prints[p] = Arrays.copyOfRange(f, (p << BITS) - lo, Math.min(hi, p + 1 << BITS) - lo);

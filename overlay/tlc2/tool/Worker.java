@@ -884,6 +884,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	}
 	
 	private final void doPostCondition(TLCState curState, TLCState succState, final boolean isConsole) throws IOException {
+		if (stla.spec.Exact.unnoticed(this.tool)) { return; } // sTLA+: nobody asks for this trace, and nobody notices that it isn't made
 		final LinkedList<TLCStateInfo> trace = new LinkedList<>();
 		if (curState.isInitial() && succState == null) {
 			// Prevents calling tool.getState(initial, initial) in the next else-if branch.

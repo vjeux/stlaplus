@@ -36,6 +36,8 @@ JNIEXPORT void JNICALL Java_stla_spec_Machine_free(JNIEnv *e, jclass c, jlong at
 JNIEXPORT jlong JNICALL Java_stla_spec_Machine_room(JNIEnv *e, jclass c, jlong n) {
   long page = sysconf(_SC_PAGESIZE); char *p = mmap(0, n + page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); if (p == MAP_FAILED) return 0; if (((uintptr_t) p & 65535) == 0) p += page; there((jlong) p, n); return (jlong) p;
 }
+// Only whether it lies in a block that is there, and begins where a page can.
+JNIEXPORT void JNICALL Java_stla_spec_Machine_large(JNIEnv *e, jclass c, jlong at, jlong n) { if (at & (sysconf(_SC_PAGESIZE) - 1) || n <= 0 || madvise((void *) at, n, MADV_NORMAL)) { fprintf(stderr, "LARGE PAGES FOR WHAT IS NO BLOCK: %ld BYTES AT %lx\n", (long) n, (long) at); abort(); } }
 JNIEXPORT void JNICALL Java_stla_spec_Machine_leave(JNIEnv *e, jclass c, jlong at, jlong n) { gone(at, n); munmap((void *) at, n); }
 JNIEXPORT void JNICALL Java_stla_spec_Machine_drop(JNIEnv *e, jclass c, jlong at, jlong n) { if (at & (sysconf(_SC_PAGESIZE) - 1) || n & 65535) { fprintf(stderr, "MEMORY GIVEN BACK THAT IS NOT IN WHOLE PIECES: %ld BYTES AT %lx\n", (long) n, (long) at); abort(); } madvise((void *) at, n, MADV_DONTNEED); }
 #include "../../runtime/native/times.h"

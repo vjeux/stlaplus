@@ -43,6 +43,12 @@ public final class Blocks {
   private Blocks(long at, long most) { this.at = at; this.most = most; }
   /** Null if there are no addresses for it. */
   static Blocks of(long most) { long n = units(most), a = Machine.room(n); return a == 0 ? null : new Blocks(a, n); }
+  /**
+   * All of it is used from now on, in any order. Null if there is no memory for it. It asks the system for pages of 2 MB: it clears one in half the time of the small ones in its place, and the processor finds an address there faster, see `stla_commit` in memory.c. Most systems only give such pages to those who ask.
+   *
+   * Blocks with rows don't ask, although they get long, too. All workers write at their end. The first ones that come to a new page each clear one of 2 MB, and the system throws all but one away: with 16 workers that took more time than it saved. With one worker nothing was gained beside the table.
+   */
+  static Blocks all(long n) { Blocks b = of(n); if (b == null) return null; if (b.most >= 1 << 21) Machine.large(b.at, b.most); if (b.upto(n)) return b; b.leave(); return null; }
   /** Whether the first `n` bytes can be used now: all of them are 0 when somebody uses them first. */
   boolean upto(long n) { n = units(n); if (n <= end) return true; if (n > most || !take(n - end)) return false; end = n; return true; }
   /** The bytes that are in use. */

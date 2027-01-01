@@ -109,6 +109,11 @@ public final class Exact {
   }
   /** Whether an error is always made again. If not, a state must not have anything in another way than TLC has it: `Compiler.lists`. */
   static boolean always(Tool tool) { return Run.EXACT && !tlc2.TLCGlobals.continuation && pure(tool) && temporal(tool); }
+  /**
+   * After an error TLC makes the whole trace once more, for a POSTCONDITION that asks for it (`CounterExample`), and each other worker that comes to an error does that, too. It makes all initial states again for that, and all next states of each state on the way. Without a POSTCONDITION and an ALIAS nobody gets this trace. So it isn't made if nobody can notice how often a predicate is
+   * evaluated: `-coverage` counts that, and the debugger stops there. With `-continue` an error in there would be reported. `-Dstla.trace.again=true`: it's always made, for tests.
+   */
+  public static boolean unnoticed(Tool tool) { return !AGAIN && !tlc2.TLCGlobals.continuation && !tlc2.TLCGlobals.Coverage.isEnabled() && tool.getMode() == Tool.Mode.MC && tool.getPostConditionSpecs().length == 0 && !tool.hasAlias() && !tlc2.value.impl.Foreign.any && pure(tool); } private static final boolean AGAIN = Boolean.getBoolean("stla.trace.again");
   private static boolean pure(Tool tool) {
     Pure p = new Pure(tool); p.again = p.level = true; for (int i = 0; i < tool.getInitStateSpec().size(); i++) if (!pure(p, tool.getInitStateSpec().elementAt(i))) return false;
     for (Action[] l : new Action[][] {tool.getActions(), tool.getInvariants(), tool.getImpliedActions()}) for (Action a : l) if (!pure(p, a)) return false;

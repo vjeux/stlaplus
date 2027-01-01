@@ -9,6 +9,8 @@ final class Machine {
   @Fx("io") static native void free(long at, long n);
   /** A block of memory outside of the heap, for generated code: its address, or 0 if there is none. All of it is 0. It only takes addresses: a page gets memory when somebody uses it first, so a block may be much larger than what is needed. */
   @Fx("io") static native long room(long bytes);
+  /** From now on a part of a block gets its memory in pages of 2 MB, where the system has some. Whoever asks for that uses all of it. */
+  @Fx("io") static native void large(long at, long bytes);
   /** Gives such a block back, with the length that it was asked for. */
   @Fx("io") static native void leave(long at, long bytes);
   /** Gives the memory of a part of a block back, and keeps the addresses: whoever uses it again finds 0. `bytes` is a multiple of 65536, `at` only one of the page size: the system promises no more for a block. */

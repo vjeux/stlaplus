@@ -56,6 +56,16 @@ static void small(void *p, size_t n) {
 #endif
 }
 
+/// Asks for large pages there, see `stla_commit`. False if the program wants none, or the system has none. On ARM, a system can have pages of 64 KB, and its large ones have 512 MB then: that is too much for a small run.
+static int wide(void *p, size_t n) {
+#if defined(MADV_HUGEPAGE)
+  return !narrow && sysconf(_SC_PAGESIZE) == 4096 && !madvise(p, n, MADV_HUGEPAGE);
+#else
+  (void) p, (void) n;
+  return 0;
+#endif
+}
+
 /// A block of addresses outside of the heap; 0 if there is none. A page of it gets memory, with zeros, when somebody uses it first.
 size_t stla_block(size_t bytes) {
   void *p = mmap(0, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -63,6 +73,8 @@ size_t stla_block(size_t bytes) {
   small(p, bytes);
   return (size_t) p;
 }
+/// From now on a part of a block gets its memory in large pages, where the system has some. Whoever asks for that uses all of it.
+void stla_large(size_t at, size_t bytes) { wide((void *) at, bytes); }
 /// Gives a whole block back.
 void stla_leave(size_t at, size_t bytes) { munmap((void *) at, bytes); }
 /// Gives the memory of a part of a block back, and keeps its addresses: whoever uses it again finds zeros. `bytes` is a multiple of 65536, `at` only one of the page size: the system promises no more for a block.
@@ -231,8 +243,7 @@ size_t stla_fits(size_t bytes) {
 }
 
 /// Gives the first bytes of the heap memory, and asks for large pages there: the system clears one of 2 MB in half the time of the 512 small ones that would be in its place, and the processor finds an address in it faster. Many systems, Ubuntu too, only
-/// give them to those who ask. Where there are none, or the system refuses, nothing changes. Only the heap asks: a program uses little of a thread's stack, and gives parts of the blocks outside of the heap back. On ARM, a system can have pages of 64 KB, and
-/// its large ones have 512 MB then: that is too much for a small run.
+/// give them to those who ask. Where there are none, or the system refuses, nothing changes. The tables of the compiler's store ask, too (`stla_large`), but not its rows, see `Blocks.all`, and not a thread's stack, of which a program uses little.
 /// Large pages take more memory, because what is empty in one is there, too. With `-XX:-UseTransparentHugePages`, `pages` is 0, and the program says for its own memory that it wants none. In Java this option only means that the program does not ask. The system has a switch for a whole
 /// process, too (`PR_SET_THP_DISABLE`), but programs that this one starts would inherit it.
 int stla_commit(size_t bytes, int pages) {
@@ -240,7 +251,7 @@ int stla_commit(size_t bytes, int pages) {
   narrow = !pages;
   small(heap, whole);
 #if defined(MADV_HUGEPAGE)
-  if (!narrow && sysconf(_SC_PAGESIZE) == 4096 && !madvise(heap, bytes, MADV_HUGEPAGE)) large = bytes;
+  if (wide(heap, bytes)) large = bytes;
 #endif
   return 0;
 }
@@ -373,6 +384,8 @@ void stla_leave(size_t at, size_t bytes) {
   VirtualFree((void *) at, 0, MEM_RELEASE);
 }
 void stla_drop(size_t at, size_t bytes) { VirtualFree((void *) at, bytes, MEM_DECOMMIT); }
+/// Windows only has large pages for users who may lock memory.
+void stla_large(size_t at, size_t bytes) { (void) at, (void) bytes; }
 size_t stla_limit(void) { return 0; }
 size_t stla_fits(size_t bytes) {
   for (size_t n = bytes; n > PAGE; n /= 2) { void *p = VirtualAlloc(0, n, MEM_RESERVE, PAGE_READWRITE); if (p) { VirtualFree(p, 0, MEM_RELEASE); return n == bytes ? n : n / 2; } }

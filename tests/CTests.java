@@ -22,6 +22,7 @@ public class CTests {
       new Test("tests/memory.c", MARCH + "tests/memory.c runtime/native/system.c -lm", "", "(\\d+) checks, all right", 1_451_145, new Mistake(MEMORY, "ONE(8, i); i += 8 / sizeof(T); }", "ONE(8, i); i += 4 / sizeof(T); }")),
       new Test("tests/memory.c", MARCH + "tests/memory.c runtime/native/system.c -lm", "", "(\\d+) checks, all right", 1_451_145, new Mistake(MEMORY, "const size_t end = n - m + 1;", "const size_t end = n - m;")),
       new Test("tests/room.c", "-pthread tests/room.c runtime/native/system.c -lm", "", "(\\d+) uses, 0 wrong", 2_880_000, new Mistake(MEMORY, "void stla_drop(size_t at, size_t bytes) { forget((char *) at, bytes); }", "void stla_drop(size_t at, size_t bytes) { }")),
+      new Test("tests/order.c", "-pthread tests/order.c", "exchange 1000000", "(\\d+) rounds, in 0 of them neither saw the other", 1_000_000, new Mistake(null, "", "plain 1000000")),
       new Test("tests/spec/beside.c", "-pthread tests/spec/beside.c", "3 4", "4 threads, (\\d+) rounds of .*: 0 times .*, 0 rounds .*", 1_000, new Mistake(null, "", "3 4 both"))));
   /** Files that aren't tests of their own: libraries for the tests in Java, which say so if they are missing, and for measurements. */
   static final Set<String> LIBRARIES = Set.of("tests/spec/arm.c", "tests/spec/machine.c", "tests/spec/times.c", "tests/spec/review/ex.c");

@@ -76,7 +76,7 @@ final class Reads extends Known implements ToolGlobals {
     /** A definition of a module, or a constant: whether what TLC works out for it depends on nothing but its arguments, and can't change any more. That can be another definition, a value, or an operator in Java. */
     private boolean alone(final SymbolNode o) {
       if (!(o instanceof OpDefNode || o instanceof OpDeclNode) || o.getKind() == tla2sany.semantic.ASTConstants.VariableDeclKind) return false; Object v = o.stands; if (v == null) v = Calls.stands(t, o);
-      if (v instanceof OpDefNode) { final OpDefNode d = (OpDefNode) v; return d.closed != 0 && d.still && d.solid && Calls.code(d) == 0 && d.getBody() != null; } return v instanceof OpValue ? !(v instanceof OpLambdaValue) && (QuietTool.pure(v) || QuietTool.writes(v)) : v instanceof Value && !(v instanceof LazyValue) && Itself.settled((Value) v);
+      if (v instanceof OpDefNode) { final OpDefNode d = (OpDefNode) v; return d.closed != 0 && d.still && o.solid && Calls.code(d) == 0 && d.getBody() != null; } return v instanceof OpValue ? !(v instanceof OpLambdaValue) && (QuietTool.pure(v) || QuietTool.writes(v)) : v instanceof Value && !(v instanceof LazyValue) && Itself.settled((Value) v);
     }
   }
 }

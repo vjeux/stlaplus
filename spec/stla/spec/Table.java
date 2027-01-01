@@ -10,7 +10,7 @@ final class Table {
   private static long places(long n) { return n + n / 4 + 16; }
   private Table(Blocks b, long places) { this.b = b; t = b.at; this.places = places; }
   /** For so many fingerprints at most; null if there is no memory for them. */
-  static Table of(long n) { long p = places(n); Blocks b = Blocks.of(8 * p); if (b == null) return null; if (!b.upto(8 * p)) { b.leave(); return null; } return new Table(b, p); }
+  static Table of(long n) { long p = places(n); Blocks b = Blocks.all(8 * p); return b == null ? null : new Table(b, p); }
   void leave() { b.leave(); }
   private long at(long q) { return Machine.get(t + 8 * q); }
   long size() { return n + (zero ? 1 : 0); }

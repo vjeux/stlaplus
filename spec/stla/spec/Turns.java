@@ -66,6 +66,22 @@ public final class Turns {
   private final List<Failed> failed = new ArrayList<>();
   private Turns(IStateQueue q) { queue = q; }
 
+  /**
+   * Something that is violated was reported at once, because nobody else can find anything that matters. But how many states there are at the end can be seen, and in TLC the others go on until the trace is out. So they do that here, too, when everything is printed: then nobody can get in front of the error, and the trace is as it is. They also get what they would have had while this
+   * worker was still looking at its state, if they have stood still then. `-Dstla.turns.numbers=false`: they stop at once.
+   */
+  private static final class Later { final int me; final long next, states, starts; final Run run; final java.util.function.LongSupplier cost; Later(int m, long n, long s, long b, Run r, java.util.function.LongSupplier c) { me = m; next = n; states = s; starts = b; run = r; cost = c; } }
+  /** One for each worker: two of them can come to an error at the same time, and only the one that reports asks for its own. */ private final Later[] later = new Later[workers]; private static final boolean NUMBERS = !"false".equals(System.getProperty("stla.turns.numbers")) && Run.ALONE < 0;
+  private void goOn(Later l, int states) {
+    boolean still = l.run != null && l.run.still(); long exact = still ? l.cost.getAsLong() : -1; double own;
+    synchronized (this) {
+      if (queue instanceof Store.Queue && ((Store.Queue) queue).wanted()) return; begins(l.me, l.next, l.states, l.starts); until = Long.MAX_VALUE;
+      own = !still ? 0 : side * Math.max(0, (exact >= 0 ? exact + EACH * l.next : Math.max(1, l.next) * each(mean())) - (wakes ? WAKE : 0));
+    }
+    out = true; if (still) try { l.run.release(); } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); } reported1(true, states, own);
+  }
+  /** From now on the expressions count: the first one has failed. */
+  private void begins(int me, long next, long states, long starts) { for (IdThread x : who) if (x != null) x.work = 0; through(me, next); in[me << LINE] = FAILED; side = 1; side(); before = states; wakes = states <= workers && starts < workers; for (Tool x : tools) { Few.end(x); x.tells(true); } counts = true; }
   private static Turns last;
   /** For the workers of one queue; null if there is only one of them. */
   public static synchronized Turns of(IStateQueue q, Tool t) { if (TLCGlobals.getNumWorkers() == 1 || TIMES == 0) return null; if (last == null || last.queue != q) last = new Turns(q); last.tools.add(t); return last; }
@@ -152,7 +168,7 @@ public final class Turns {
     if (e instanceof OutOfMemoryError || e instanceof INextStateFunctor.InvariantViolatedException) return;
     boolean first, still = run != null && run.still(); Failed f; long most = Math.min(1000000000L, 200000000L + 2 * took), end; double t = e != null ? time(e) : graph ? FOUND + READ * states : 0;
     // Whoever reports at once lets the others go on all the same if they can find something: see `reported`. If they have stood still, nobody else can fail now.
-    if (!counts && e == null && (graphs > 0 && states + queue.size() > MANY || !graph && !finds && !(still && share >= WIDE))) return;
+    if (!counts && e == null && (graphs > 0 && states + queue.size() > MANY || !graph && !finds && !(still && share >= WIDE))) { if (NUMBERS && !graph && states + queue.size() <= MANY) later[me] = new Later(me, next, states, starts, run, cost); return; }
     long exact = still && !counts ? cost.getAsLong() : -1;
     synchronized (this) {
       first = !counts;
@@ -194,13 +210,13 @@ public final class Turns {
    * - One of them can come to a violated temporal property that a worker finds itself. TLC prints that as well, behind the first error; and with `-continue` whatever they come to.
    * So they get what they would have had in Java. Whoever fails now waits for this one, outside of here.
    */
-  public static void reported(boolean again, int states) { Turns t = last; if (t != null && t.counts) t.reported1(again || t.finds, states); }
-  private synchronized void reported1(boolean go, int states) {
-    if (go && until > 0) { long end = System.nanoTime() + 200000000L; after = now(); after += far(before * mean() + after, trace(states)); notifyAll(); try { while (System.nanoTime() < end && now() < after && busy()) wait(1); } catch (InterruptedException e) { } }
+  public static void reported(boolean again, int states) { Turns t = last; if (t == null) return; if (t.counts) { t.reported1(again || t.finds, states, 0); return; } Thread h = Thread.currentThread(); int me = h instanceof IdThread ? ((IdThread) h).myGetId() : -1; if (me >= 0 && me < t.workers && t.later[me] != null) t.goOn(t.later[me], states); }
+  /** `own`: so many expressions more, for the state of the one that has found it. */ private synchronized void reported1(boolean go, int states, double own) {
+    if (go && until > 0) { long end = System.nanoTime() + 200000000L; after = now() + own; after += far(before * mean() + after, trace(states)); notifyAll(); try { while (System.nanoTime() < end && now() < after && busy()) wait(1); } catch (InterruptedException e) { } }
     until = 0; for (Tool x : tools) x.tells(false); notifyAll();
   }
   /** Whether one of the others has something to do and doesn't wait until it can print, or can take something. Who only looks for a state may have one already, and has not said so yet: only those that stand still in the queue have none for certain. */
-  private boolean busy() { StateQueue q = disk(); int free = 0; for (int i = 0; i < workers; i++) { int k = in[i << LINE]; if ((k > 0 || k == BEFORE) && in[(i << LINE) + 1] != WAITS) return true; if (k == LOOKS) free++; } return free > 0 && !(q != null && q.idle(free - held)); }
+  private boolean out; /* the error is out, and whoever has come to another one before that waits for the lock that TLC has until the trace is out */ private boolean busy() { StateQueue q = disk(); int free = 0; for (int i = 0; i < workers; i++) { int k = in[i << LINE]; int s = in[(i << LINE) + 1]; if ((k > 0 || k == BEFORE) && s != WAITS && !(out && s == COMES)) return true; if (k == LOOKS) free++; } return free > 0 && !(q != null && q.idle(free - held)); }
   private boolean finished() { StateQueue q = disk(); return q != null && q.finished(); }
   private StateQueue disk() { IStateQueue q = queue instanceof Store.Queue ? ((Store.Queue) queue).disk : queue; return q instanceof StateQueue ? (StateQueue) q : null; }
 }

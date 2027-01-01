@@ -76,6 +76,10 @@ pub fn Park.new() -> Park {
 
 @inline(always) @overflow(wrap) pub fn VM.t(vm: VM, id: u32, k: u32) -> u32 { vm.ldv(THREAD_TABLE + id * T_WORDS + k) }
 @inline(always) @overflow(wrap) pub fn VM.setT(vm: VM, id: u32, k: u32, v: u32) { vm.stv(THREAD_TABLE + id * T_WORDS + k, v) }
+/// The same as `setT`, for a place where this thread looks directly behind it at what another one has written, and the other one does it the other way round: one of both at least has to see the other's. ARM keeps a store (`stlr`) in front of a load behind it (`ldar`), but QEMU on x86-64 doesn't if nothing is between them, and then
+/// a program for ARM in a container there can stand still. `tests/order.c` shows that with nothing of ours. An exchange is a store that nothing overtakes, also there. On x86-64 this is the same instruction as `setT`.
+@inline(always) @overflow(wrap) fn VM.show(vm: VM, id: u32, k: u32, v: u32) { let _ = vm.swap(THREAD_TABLE + id * T_WORDS + k, v) }
+@inline(always) fn seqSwap(v: Vec<std.sync.Atomic<u32>>, i: u32, x: u32) { let s: [std.sync.Atomic<u32>] = v.view_of(); let _ = s[i].swap(x, std.sync.Ordering.SeqCst) }
 /// Waits for a moment.
 pub fn VM.nap(vm: VM, micros: i64) needs { Os } { let _ = vm.acquire(GATE_NEVER, micros * 1000) }
 
@@ -86,7 +90,8 @@ pub fn VM.nap(vm: VM, micros: i64) needs { Os } { let _ = vm.acquire(GATE_NEVER,
 /// Back to the heap, after a collection that is under way.
 pub fn Th.inside(mut th: Th, vm: VM) needs { Os } {
     loop {
-        vm.setT(th.id, T_STATE, RUNNING)
+        // First this, and then a look whether somebody collects: he does it the other way round.
+        vm.show(th.id, T_STATE, RUNNING)
         if vm.ldv(G_STOP) == 0 { break }
         vm.setT(th.id, T_STATE, OUTSIDE)
         let spins: u32 = 0
@@ -152,7 +157,7 @@ fn VM.open(vm: VM, id: u32) needs { Os } { vm.release(id) }
     if (h & M_OWNER) != 0 || !vm.cas(this.r, h, h | (th.id << M_AT)) { th.enterSlow(this.r, vm) }
 }
 /// Where a monitor is taken: whoever was woken for it says that he has it, or that he waits again. Then the next one can be woken.
-@inline(always) fn VM.arrived(vm: VM, o: u32, called: bool) { if called && seqAt(vm.park.coming, bucket(o) << 4) == o { seqSet(vm.park.coming, bucket(o) << 4, 0) } }
+@inline(always) fn VM.arrived(vm: VM, o: u32, called: bool) { if called && seqAt(vm.park.coming, bucket(o) << 4) == o { seqSwap(vm.park.coming, bucket(o) << 4, 0) } }
 /// The slow way to a monitor: tries for a moment, and then waits in the queue. Who is woken has to take it like all others, and somebody can be faster. A thread that runs does without the system, so many threads that ask for the same monitor all the time get on as long as few of them are woken.
 /// Each step that others can see is in tests/Monitor.tla, which also says that nobody waits for ever.
 @overflow(wrap) fn Th.enterSlow(mut th: Th, o: u32, vm: VM) needs { Os } {

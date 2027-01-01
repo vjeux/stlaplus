@@ -423,7 +423,8 @@ final class Terms {
   private final Map<Value, Integer> own = new IdentityHashMap<>(); boolean own(Value v) { return mine(v) != null; }
   /** Others that are equal to one of them: TLC's own states can have several, and the next state has the same object in its set again. As soon as they have more than so many members together, all of them are forgotten: TLC needs them no more. */
   private final Map<Value, Integer> also = new IdentityHashMap<>(); private static final int ALSO = 1 << 18; private long members; private boolean given;
-  private Integer mine(Value v) { if (!written) return null; Integer f = own.get(v); return f != null || also.isEmpty() ? f : also.get(v); }
+  /** Only a set that TLC keeps as it was written can stand there, see `ways`. Nearly everybody who asks has a record, a function or a list of members. */
+  private Integer mine(Value v) { if (!written || v instanceof RecordValue || v instanceof SetEnumValue || v instanceof FcnRcdValue || v instanceof TupleValue || Compiler.plain(v)) return null; Integer f = own.get(v); return f != null || also.isEmpty() ? f : also.get(v); }
   /** The word of a value in a state of TLC's own. TLC has listed all sets in it. */
   long given(Value v) { boolean o = given; given = !viewed; try { return kept(v); } finally { given = o; } }
   /** For `Nests`: how many new ones it has just found, what those with many of them have cost, and whether that is too much. */ int fresh; long work; boolean tired;
