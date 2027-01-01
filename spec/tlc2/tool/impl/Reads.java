@@ -24,7 +24,7 @@ final class Reads extends Known implements ToolGlobals {
   /** The value of one of these if it is there already, else null. Nothing has happened then. */
   Value value(final Tool t, final int i, final Context c, final Moment m) {
     Value v = c.near(names[i]); if (v == null && (v = Calls.now((SymbolNode) names[i], c, m)) == null) return null; final UniqueString[] f = fields[i]; if (f.length == 0) return v; final int[] at = places[i];
-    for (int k = 0; k < f.length; k++) { if (!(v instanceof RecordValue)) return null; final RecordValue r = (RecordValue) v; if (!t.only && !r.isNormalized()) return null; final int had = at[k], p = r.place(f[k], had); if (p < 0) return null; if (p != had && (t.only || had == 0)) at[k] = p; /* several workers have the same places */ v = r.values[p]; } return v;
+    for (int k = 0; k < f.length; k++) { if (!(v instanceof RecordValue)) return null; final RecordValue r = (RecordValue) v; if (!t.only && !r.stays()) return null; final int had = at[k], p = r.place(f[k], had); if (p < 0) return null; if (p != had && (t.only || had == 0)) at[k] = p; /* several workers have the same places */ v = r.values[p]; } return v;
   }
 
   /** So many names and fields at most: as many as the arguments of a definition, see `Answers`. */ private static final int MOST = 3;

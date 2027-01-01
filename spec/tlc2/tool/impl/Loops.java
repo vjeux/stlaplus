@@ -83,7 +83,7 @@ final class Loops implements ToolGlobals {
   /** x \in DOMAIN f, where the value of x is there. DOMAIN of a record is a list of its names, that of a sequence an interval. A record from an operator of the user's can say that its names are in order when they aren't, and then TLC doesn't find each of them. */
   static boolean has(final Tool t, final Expr e, final Value x, final Context c, final Moment m) {
     t.tick(); final Value f = t.one(e.two, c, m);
-    if (x instanceof StringValue) { if (!t.guests && f instanceof RecordValue && (f.isNormalized() || TLCGlobals.alone())) { final UniqueString s = ((StringValue) x).val; for (final UniqueString n : ((RecordValue) f).names) if (n == s || n.equals(s)) return true; return false; } }
+    if (x instanceof StringValue) { if (!t.guests && f instanceof RecordValue && (((RecordValue) f).stays() || TLCGlobals.alone())) { final UniqueString s = ((StringValue) x).val; for (final UniqueString n : ((RecordValue) f).names) if (n == s || n.equals(s)) return true; return false; } }
     else if (x instanceof IntValue) { final int i = ((IntValue) x).val; if (f instanceof TupleValue) return i > 0 && i <= ((TupleValue) f).elems.length; if (f instanceof FcnRcdValue) { final IntervalValue v = ((FcnRcdValue) f).intv; if (v != null) return i >= v.low && i <= v.high; } }
     return f instanceof FcnRcdValue ? ((FcnRcdValue) f).has(x) : domain((OpApplNode) e.two.node, f, c).member(x);
   }

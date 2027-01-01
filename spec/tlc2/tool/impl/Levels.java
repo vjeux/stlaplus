@@ -40,9 +40,13 @@ public final class Levels implements ToolGlobals {
     Levels l = this; if (!c.isEmpty()) { l = new Levels(from, tool); l.base = c; } int k = l.of(e);
     if (CHECK && k != from.getLevelBoundAsWritten(e, c, tool)) throw new IllegalStateException("level " + k + ", and TLC finds " + from.getLevelBoundAsWritten(e, c, tool) + ": " + e); return k;
   }
-  private int of(SemanticNode e) {
-    now = null; try { return look(e); } catch (Odd x) { for (Def d : open) d.state = 2; open.clear(); return from.getLevelBoundAsWritten(e, base, tool); }
+  /** The level of a definition without arguments: the same as of its body. */
+  public int of(OpDefNode n) {
+    if (Foreign.any) return from.getLevelBoundAsWritten(n.getBody(), Context.Empty, tool); int k; now = null; try { k = use(n); } catch (Odd x) { k = odd(n.getBody()); }
+    if (CHECK && k != from.getLevelBoundAsWritten(n.getBody(), Context.Empty, tool)) throw new IllegalStateException("level " + k + ", and TLC finds " + from.getLevelBoundAsWritten(n.getBody(), Context.Empty, tool) + ": " + n); return k;
   }
+  private int of(SemanticNode e) { now = null; try { return look(e); } catch (Odd x) { return odd(e); } }
+  private int odd(SemanticNode e) { for (Def d : open) d.state = 2; open.clear(); return from.getLevelBoundAsWritten(e, base, tool); }
 
   /** For TLC's own way, where no name has been replaced. */
   private int look(SemanticNode e) {
@@ -65,7 +69,7 @@ public final class Levels implements ToolGlobals {
     if (op == 0 && name.getVarLoc() >= 0) return 1;
     int level = 0; for (ExprNode x : e.getBdedQuantBounds()) level = Math.max(level, look(x)); for (ExprOrOpArgNode x : e.getArgs()) if (x != null) level = Math.max(level, look(x));
     if (op != 0) return level;
-    Object v = from.lookup(n, base, false, tool);
+    Object v = base.isEmpty() ? Later.glance(from, n, tool) : from.lookup(n, base, false, tool);
     if (v instanceof OpDefNode) return Math.max(level, use((OpDefNode) v)); if (v instanceof LazyValue) throw ODD;
     if (v instanceof EvaluatingValue) return Math.max(level, ((EvaluatingValue) v).getMinLevel()); if (v instanceof MethodValue) return Math.max(level, ((MethodValue) v).getMinLevel());
     return level;
@@ -74,9 +78,22 @@ public final class Levels implements ToolGlobals {
   private int use(OpDefNode n) {
     Def d = all.get(n), up = now;
     if (d != null) { if (d.state == 2) throw ODD; if (d.state == 0 && up != null) up.low = Math.min(up.low, d.at); return d.state == 1 ? d.level : 0; }
-    all.put(n, d = new Def()); d.at = d.low = met++; int first = open.size(); open.add(d); now = d; d.level = look(n.getBody()); now = up;
+    all.put(n, d = new Def()); d.at = d.low = met++; int first = open.size(); open.add(d); now = d; d.level = body(n); now = up;
     if (d.low == d.at) { while (open.size() > first) { Def x = open.remove(open.size() - 1); x.level = d.level; x.state = 1; } } else if (up != null) up.low = Math.min(up.low, d.low);
     return d.level;
+  }
+  /** The same as `look` for its body, if SANY has written down what stands in it. Not if it matters where something stands: nothing in ENABLED counts, and nothing in the arguments of a name that is one of a variable, too. And what is temporal doesn't count under a prime: SANY doesn't allow that, but the configuration can put such a definition in place of a constant. */
+  private int body(OpDefNode n) {
+    final Contents c = n.contents(); if (c == null) return look(n.getBody()); for (final SymbolNode s : c.symbols) if (s.getName().getVarLoc() >= 0 && s.getArity() != 0 || BuiltInOPs.getOpCode(s.getName()) == OPCODE_enabled) return look(n.getBody());
+    int level = 0; for (final SymbolNode s : c.names) if (s.getName().getVarLoc() >= 0) { level = 1; break; } for (final SymbolNode s : c.symbols) level = Math.max(level, symbol(s)); for (final LetInNode l : c.lets) for (final OpDefNode d : l.getLets()) level = Math.max(level, use(d));
+    if (level == 3) for (final SymbolNode s : c.symbols) if (BuiltInOPs.isAction(BuiltInOPs.getOpCode(s.getName()))) return look(n.getBody()); return level;
+  }
+  /** What a symbol adds where it is applied. */
+  private int symbol(SymbolNode n) {
+    final int op = BuiltInOPs.getOpCode(n.getName()); if (op != 0) return BuiltInOPs.isTemporal(op) ? 3 : BuiltInOPs.isAction(op) ? 2 : 0; if (n.getName().getVarLoc() >= 0) return 1;
+    Object v = base.isEmpty() ? Later.glance(from, n, tool) : from.lookup(n, base, false, tool);
+    if (v instanceof OpDefNode) return use((OpDefNode) v); if (v instanceof LazyValue) throw ODD;
+    if (v instanceof EvaluatingValue) return ((EvaluatingValue) v).getMinLevel(); if (v instanceof MethodValue) return ((MethodValue) v).getMinLevel(); return 0;
   }
   /** The definition that is looked at. */ private Def now;
 }

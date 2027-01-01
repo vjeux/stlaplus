@@ -196,7 +196,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
     this.unboundedBoundSymbols = null;
 //    this.isATuple = false;
     this.boundedBoundSymbols = null;
-    this.ranges = new ExprNode[0];
+    this.ranges = NO_RANGES; // sTLA+: one for all
     this.tupleOrs = null;
   }
 
@@ -213,7 +213,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
 //    this.isATuple = false;
     this.boundedBoundSymbols= null;
     this.tupleOrs = null;
-    this.ranges = new ExprNode[0];
+    this.ranges = NO_RANGES; // sTLA+: one for all
 
     // Call the match method for the operator in this op application,
     // with this OpApplNode as argument
@@ -233,7 +233,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
 //    this.isATuple = false;
     this.boundedBoundSymbols= null;
     this.tupleOrs = null;
-    this.ranges = new ExprNode[0];
+    this.ranges = NO_RANGES; // sTLA+: one for all
     this.operator = Context.getGlobalContext().getSymbol(us);
     // operator.match( this, mn );
   }
@@ -256,7 +256,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
 //    this.isATuple = t;
     this.boundedBoundSymbols= null;
     this.tupleOrs = null;
-    this.ranges = new ExprNode[0];
+    this.ranges = NO_RANGES; // sTLA+: one for all
     this.operator = Context.getGlobalContext().getSymbol(us);
     // operator.match( this, mn );
   }
@@ -293,7 +293,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
   public final SymbolNode getOperator() { return this.operator; }
 
   public void resetOperator(final OpDefNode odn) {
-	this.operator = odn;
+	Contents.changed(); this.operator = odn;
   }
 
   /**

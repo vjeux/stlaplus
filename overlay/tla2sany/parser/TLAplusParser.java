@@ -26,7 +26,7 @@ public class TLAplusParser implements tla2sany.st.SyntaxTreeConstants, ParseTree
     this(sourceInput, java.nio.charset.StandardCharsets.UTF_8.name());
     this.out = out;
     this.traced = tla2sany.output.SimpleSanyOutput.heard(out, LogLevel.TRACE);
-    if (Plain.ON && !traced) token_source.plain = new Plain.Scan(); // these messages name each token
+    if (Plain.ON && !traced && !util.InternTable.twice) token_source.plain = new Plain.Scan(); // these messages name each token. And `Plain.Words` counts on it that one text has one string
   }
 
   public String[] dependencies() {
@@ -73,13 +73,11 @@ public class TLAplusParser implements tla2sany.st.SyntaxTreeConstants, ParseTree
     * bulleted list within which the parser is currently grabbing tokens.  *
     ***********************************************************************/
 
-  private Plain.Names names; // sTLA+
-
   /** sTLA+: with pieces for plain data, see `Plain`. If there is any error, a new parser reads the same text without them: it says what TLC says, and its tree is the one that counts. SANY's lexer counts the comments that are open for the whole program, and after an open one at the end of a file the next file begins with them. So both readings have to begin with the same number. */
   public boolean parse() {
     if (token_source.plain == null) return parse1();
-    final int open = TLAplusParserTokenManager.bracketCount; Throwable first = null; try { ParseTree = CompilationUnit(); if (PErrors.empty() && heirsIndex == 0) { forget(); return true; } } catch (ParseException | RuntimeException | Error e) { first = e; }
-    final SimpleCharStream s = jj_input_stream.again(); final TLAplusParser p = new TLAplusParser(new TLAplusParserTokenManager(s)); p.jj_input_stream = s; p.out = out; forget(); names = null;
+    final int open = TLAplusParserTokenManager.bracketCount; Throwable first = null; try { ParseTree = CompilationUnit(); if (PErrors.empty() && heirsIndex == 0) { token_source.plain.done(); forget(); return true; } } catch (ParseException | RuntimeException | Error e) { first = e; }
+    final SimpleCharStream s = jj_input_stream.again(); final TLAplusParser p = new TLAplusParser(new TLAplusParserTokenManager(s)); p.jj_input_stream = s; p.out = out; forget();
     final boolean r; TLAplusParserTokenManager.bracketCount = open; try { r = p.parse1(); } finally { ParseTree = p.ParseTree; mn = p.mn; PErrors = p.PErrors; dependencyList.removeAllElements(); for (int i = 0; i < p.dependencyList.size(); i++) dependencyList.addElement(p.dependencyList.elementAt(i)); }
     if (r && Plain.CHECK) throw new IllegalStateException("read once more for nothing", first);
     return r;
@@ -4378,7 +4376,7 @@ expecting = "==";
   Token t;
   bpa("String");
     t = jj_consume_token(STRING_LITERAL);
-    if (t instanceof Plain.Piece) { if (names == null) names = new Plain.Names(); tn = new Plain(mn, (Plain.Piece) t, names); epa(); return tn; } // sTLA+
+    if (t instanceof Plain.Piece) { tn = new Plain(mn, (Plain.Piece) t); epa(); return tn; } // sTLA+
     tn = new SyntaxTreeNode( mn, N_String, t);
     tn.image = reduceString( tn.image );
     epa();

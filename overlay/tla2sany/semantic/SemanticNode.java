@@ -92,8 +92,10 @@ public abstract class SemanticNode
    */
   public final Object getToolObject(int toolId) {
     if (this.tools.length <= toolId) return null;
-    return this.tools[toolId];
+    return tlc2.tool.impl.Later.now(this.tools[toolId]); // sTLA+
   }
+  /** sTLA+: whether the value of this definition only comes when somebody asks for it, and nobody has. Whoever goes through all definitions, and wants to know no more than that each has one, asks this first. */
+  public final boolean later(final int toolId) { return this.tools.length > toolId && tlc2.tool.impl.Later.open(this.tools[toolId]); }
 
   /* Sets tool number toolId to obj.   */
   public final void setToolObject(int toolId, Object obj) {

@@ -52,7 +52,7 @@ final class Unsorted {
    */
   private static boolean ordered(Value v) {
     if (Compiler.plain(v)) return true; Value[] l = v instanceof TupleValue ? ((TupleValue) v).elems : v instanceof RecordValue ? ((RecordValue) v).values : null; if (l == null) return false;
-    if (v instanceof RecordValue) { UniqueString[] n = ((RecordValue) v).names; for (int i = 1; i < n.length; i++) if (n[i - 1].compareTo(n[i]) >= 0) return false; } for (Value x : l) if (!ordered(x)) return false; return true;
+    if (v instanceof RecordValue) { UniqueString[] n = ((RecordValue) v).snapshot().names; for (int i = 1; i < n.length; i++) if (n[i - 1].compareTo(n[i]) >= 0) return false; } for (Value x : l) if (!ordered(x)) return false; return true;
   }
   /** What a name stands for. */
   private void value(Object v, SymbolNode n) {

@@ -1,9 +1,9 @@
 ---- MODULE AnotherStoreAfterAFullOne ----
-\* compiler: -Xmx40m -Dstla.compile.after=3
+\* compiler: -Xmx45m -Dstla.compile.after=3
 \* many states
 \* not through the disk
-\* When there is no memory for more states, the store ends, and another one can begin with the states that wait. Whether these leave enough room was asked with the limit that only holds while there is no store. So the answer was no far too often, and TLC did all the rest, for which 40 MB aren't enough here:
-\* "Java ran out of memory". With 48 MB the result was right, but it took four times as long.
+\* When there is no memory for more states, the store ends, and another one can begin with the states that wait. Whether these leave enough room was asked with the limit that only holds while there is no store. So the answer was no far too often, and TLC did all the rest, for which 45 MB aren't enough here:
+\* "Java ran out of memory". With 48 MB the result was right, but it took four times as long. Since the repair it is right from 41 MB on. Below that the store can't begin again and TLC goes on alone, with 36 MB and with some sizes between 39 and 40 until there is no memory left.
 EXTENDS Integers, TLC
 CONSTANTS a, b
 VARIABLES c, w

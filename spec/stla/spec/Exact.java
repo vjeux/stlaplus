@@ -115,6 +115,7 @@ public final class Exact {
    */
   public static boolean unnoticed(Tool tool, boolean console) {
     if (AGAIN || tlc2.TLCGlobals.continuation || tlc2.TLCGlobals.Coverage.isEnabled() || tool.getMode() != Tool.Mode.MC || tool.hasAlias() || tlc2.value.impl.Foreign.any) return false;
+    if (tool.getModelConfig().getPostConditions().size() > 0) return false; // also because TLC refuses one that is a constant, and only when it has made the trace
     Action[] l = tool.getPostConditionSpecs(); if (l.length > 0 && (console || !ours(tool, l)) || !pure(tool)) return false; for (String n : new String[] {"state", "action", "console"}) util.UniqueString.of(n); tool.getCounterExampleDef(); return true;
   }
   /** Whether there is nothing but the POSTCONDITION that comes along with each specification without `-noTE`: it writes the trace into a file, and only that of the error that is printed (`CounterExample["console"]`). For all others it's TRUE. So nobody needs their traces. A module of the user's can have the same name. */

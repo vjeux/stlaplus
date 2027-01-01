@@ -13,7 +13,7 @@ import util.UniqueString;
 public final class Claims {
   private Claims() { }
   /** Whether the user has operators in Java whose class isn't known here (`Ours`). It is set before TLC works anything out. */
-  public static volatile boolean brings; /** Whether one of them can give the same list of names, arguments or values to more than one value. TLC sorts such a list where it is, and then all of them have it sorted. */ public static volatile boolean shares; public static final boolean CHECK = Boolean.getBoolean("stla.claims");
+  public static volatile boolean brings; /** Whether one of them can give the same list of names, arguments or values to more than one value. TLC sorts such a list where it is, and then all of them have it sorted. */ public static volatile boolean shares; /** Whether a class of the CommunityModules is there that comes from an older release than the one that this program has (`Ours`). Some of these read the names and values of a record where they are, without `snapshot`, and have to find them as TLC has them. */ public static volatile boolean reads; public static final boolean CHECK = Boolean.getBoolean("stla.claims");
   /** For tests: how many results were looked at, and how many of them weren't as they have to be. */ public static long looked, wrong;
   /** `v` is what TLC has for an operator of the user's: a `MethodValue`, or its result, if TLC has worked it out already because it has no arguments. */
   public static Value theirs(final Value v) { if (v instanceof MethodValue) { ((MethodValue) v).theirs = true; return v; } return made(v); }

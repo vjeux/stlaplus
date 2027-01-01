@@ -38,8 +38,10 @@ public class UsualT {
     final SemanticNode[] c = e.getChildren(); if (c != null) for (final SemanticNode x : c) lets(x, n, l, had);
   }
 
+  /** The class path of this process. The others run in the folder of the models, so nothing in it may depend on where this one was started. */
+  private static final String PATH = String.join(File.pathSeparator, Arrays.stream(System.getProperty("java.class.path").split(File.pathSeparator)).map(x -> Path.of(x).toAbsolutePath().toString()).toList());
   private static List<String> run(final Path d, final String name, final boolean usual) throws Exception {
-    final Path o = Files.createTempFile("usual", ".txt"); final List<String> c = new ArrayList<>(List.of(System.getProperty("java.home") + "/bin/java", "-XX:+UseSerialGC", "-Xmx1g", "-Xss16m", "-cp", d + File.pathSeparator + System.getProperty("java.class.path"), "tlc2.tool.impl.UsualT", "-one", o.toString(), name, "" + usual));
+    final Path o = Files.createTempFile("usual", ".txt"); final List<String> c = new ArrayList<>(List.of(System.getProperty("java.home") + "/bin/java", "-XX:+UseSerialGC", "-Xmx1g", "-Xss16m", "-cp", d + File.pathSeparator + PATH, "tlc2.tool.impl.UsualT", "-one", o.toString(), name, "" + usual));
     try { final Process p = new ProcessBuilder(c).directory(d.toFile()).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start(); if (!p.waitFor(120, TimeUnit.SECONDS)) { p.destroyForcibly(); return List.of("late"); } return Files.readAllLines(o); } finally { Files.delete(o); }
   }
   /** What is different, or null. `a`: with `-noTE`. */

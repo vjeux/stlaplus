@@ -60,6 +60,10 @@ public class RecordValue extends Value implements FunctionValue {
   // Workers may share this record, so normalize() sorts names and values in
   // place under a lock. A method that reads them unsorted reads snapshot().
   private volatile boolean isNorm;
+  /** sTLA+: for a record from the text of the specification that has its lists in TLC's order already: how it stands there. It is there before anybody else has the record. */
+  private transient Names text;
+  /** sTLA+: whoever reads it from a file or from another machine gets the record that TLC would have there. */
+  private Object writeReplace() { if (this.text == null) return this; final RecordValue r = this.snapshot(); return r == this ? new RecordValue(this.names, this.values, true) : r; }
   /** sTLA+: see {@link Itself}. */
   transient boolean plain, narrow, right; transient int whole;
   public static final RecordValue EmptyRcd = new RecordValue(new UniqueString[0], new Value[0], true);
@@ -70,6 +74,17 @@ public class RecordValue extends Value implements FunctionValue {
     this.values = values;
     this.isNorm = isNorm;
   }
+
+  /** sTLA+: see `written`. */
+  private RecordValue(final Names text, final Value[] values, final boolean isNorm, final CostModel cm) { this.names = text.sorted; this.values = values; this.isNorm = isNorm; this.text = text; this.cm = cm; }
+  /** sTLA+: a new record with the names `n` of an expression. The values stand where their names do in TLC's order, and nobody ever moves them. But it counts as one that nobody has sorted yet, as in TLC, and whoever asks for it part by part gets the order of the text (`snapshot`). */
+  public static RecordValue written(final Names n, final Value[] values, final CostModel cm) { return new RecordValue(n, values, false, cm); }
+  /** sTLA+: how it stands in the text, if it has been made like that; else null. */
+  public final Names text() { return this.text; }
+  /** sTLA+: whether nobody ever moves a name or a value in it again. Then whoever reads one needs no lock. */
+  public final boolean stays() { return this.text != null || this.isNorm; }
+  /** sTLA+: the same record with other values for its names, in the same order, for EXCEPT. Nobody else may be sorting it now. */
+  public final RecordValue with(final Value[] l) { return this.text != null ? new RecordValue(this.text, l, this.isNorm, CostModel.DO_NOT_RECORD) : new RecordValue(this.isNorm ? this.names : this.names.clone(), l, this.isNorm); }
 
   public RecordValue(UniqueString[] names, Value[] values, boolean isNorm, CostModel cm) {
 	  this(names, values, isNorm);
@@ -409,6 +424,7 @@ public class RecordValue extends Value implements FunctionValue {
   public final Value takeExcept(ValueExcept ex) {
     try {
       if (ex.idx < ex.path.length) {
+        if (this.text != null && ex.path[ex.idx] instanceof StringValue) { final UniqueString f = ((StringValue) ex.path[ex.idx]).val; final Value[] l = this.values.clone(); for (int i = 0; i < l.length; i++) if (this.names[i].equals(f)) { ex.idx++; l[i] = l[i].takeExcept(ex); } return this.with(l); } // sTLA+
         final RecordValue r = this.snapshot();
         int rlen = r.names.length;
         Value[] newValues = new Value[rlen];
@@ -542,7 +558,7 @@ public class RecordValue extends Value implements FunctionValue {
    * If the fields are not sorted yet, another worker may be doing that now, so then it takes TLC's lock.
    */
   public final Value select(final UniqueString name, final tlc2.tool.impl.Expr at) {
-    if (!this.isNorm && !TLCGlobals.alone()) return this.lookup(name);
+    if (!this.stays() && !TLCGlobals.alone()) return this.lookup(name);
     final UniqueString[] l = this.names; final int k = at.place; if (k < this.names.length && (l[k] == name || name.equals(l[k]))) return this.values[k]; // if there is no list, Java's text says so with the name of TLC's field
     for (int i = 0; i < l.length; i++) if (name.equals(l[i])) { if (k == 0 || k != tlc2.tool.impl.Expr.NOWHERE && TLCGlobals.alone()) at.place = i; return this.values[i]; }
     return null;
@@ -555,7 +571,7 @@ public class RecordValue extends Value implements FunctionValue {
 
   // Comparing UniqueStrings locks nothing, so the search may hold the lock.
   private final Value lookup(final UniqueString name) {
-    if (this.isNorm) {
+    if (this.stays()) { // sTLA+
       return this.find(name);
     }
     synchronized (this) {
@@ -576,6 +592,7 @@ public class RecordValue extends Value implements FunctionValue {
   @Override
   public final Value getDomain() {
     try {
+      if (this.text != null) { final boolean b = this.isNorm; final UniqueString[] l = b ? this.names : this.text.written; final Value[] d = new Value[l.length]; for (int i = 0; i < d.length; i++) d[i] = new StringValue(l[i]); return new SetEnumValue(d, b); } // sTLA+
       final RecordValue r = this.snapshot();
     	Value[] dElems = new Value[r.names.length];
       for (int i = 0; i < r.names.length; i++) {
@@ -620,6 +637,7 @@ public class RecordValue extends Value implements FunctionValue {
     if (this.isNorm) {
       return this;
     }
+    if (this.text != null) { final RecordValue r = new RecordValue(this.text.written.clone(), this.text.back(this.values), false); r.cm = this.cm; return r; } // sTLA+: as it stands in the text. Nobody moves anything here, so that needs no lock
     synchronized (this) {
       if (this.isNorm) {
         return this;
@@ -635,6 +653,7 @@ public class RecordValue extends Value implements FunctionValue {
     try {
       if (!this.isNorm) {
         InPlace.now(); // sTLA+
+        if (this.text != null) { this.isNorm = true; return this; } // sTLA+: everything stands in order already
         synchronized (this) {
           if (!this.isNorm) {
             sort();
@@ -694,6 +713,7 @@ public class RecordValue extends Value implements FunctionValue {
   @Override
   public final void deepNormalize() {
 	  try {
+      if (this.text != null && !this.isNorm) { final int[] to = this.text.to; for (int i = 0; i < to.length; i++) this.values[to[i]].deepNormalize(); this.normalize(); return; } // sTLA+: in the order of the text, because the first one that fails counts
       final Value[] values = this.snapshot().values;
       for (int i = 0; i < values.length; i++) {
           values[i].deepNormalize();

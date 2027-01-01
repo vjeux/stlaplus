@@ -47,7 +47,7 @@ public final class Once {
     if (a == b) return true; if (a.getClass() != b.getClass()) return false; Value o = to.put(a, b), p = from.put(b, a); boolean l = stla.spec.Engine.listed(a);
     if (l != stla.spec.Engine.listed(b)) return false; if (l) return a.toString().equals(b.toString()); if (o != null || p != null) return o == b && p == a; if (a.isNormalized() != b.isNormalized()) return false;
     if (a instanceof TupleValue) return same(((TupleValue) a).elems, ((TupleValue) b).elems, to, from); if (a instanceof SetEnumValue) return same(((SetEnumValue) a).elems.toArray(), ((SetEnumValue) b).elems.toArray(), to, from);
-    if (a instanceof RecordValue) return Arrays.equals(((RecordValue) a).names, ((RecordValue) b).names) && same(((RecordValue) a).values, ((RecordValue) b).values, to, from);
+    if (a instanceof RecordValue) { RecordValue x = ((RecordValue) a).snapshot(), y = ((RecordValue) b).snapshot(); return Arrays.equals(x.names, y.names) && same(x.values, y.values, to, from); }
     FcnRcdValue f = (FcnRcdValue) a, g = (FcnRcdValue) b; if ((f.domain == null) != (g.domain == null) || f.domain == null && (f.intv.low != g.intv.low || f.intv.high != g.intv.high)) return false;
     return (f.domain == null || same(f.domain, g.domain, to, from)) && same(f.values, g.values, to, from);
   }
@@ -76,7 +76,7 @@ public final class Once {
         case ASTConstants.OpApplKind: break;
         default: return;
       }
-      OpApplNode a = (OpApplNode) e; if (a.plain() != null) return; SymbolNode n = a.getOperator(); Object v = BuiltInOPs.getOpCode(n.getName()) != 0 ? null : tool.lookup(n, Context.Empty, false);
+      OpApplNode a = (OpApplNode) e; if (a.plain() != null) return; SymbolNode n = a.getOperator(); Object v = BuiltInOPs.getOpCode(n.getName()) != 0 ? null : tool.glance(n);
       if (v instanceof OpDefNode && BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0) {
         if (a.getLevel() == LevelConstants.VariableLevel && !plain(((OpDefNode) v).getBody()) && own(a, new ArrayDeque<>(), false) && stla.spec.Engine.still(tool, a)) { a.setToolObject(ID, new Once(tool.getId())); return; }
         walk(((OpDefNode) v).getBody());

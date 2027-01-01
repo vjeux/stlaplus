@@ -67,7 +67,7 @@ final class Pure {
   }
   private boolean done(Value[] l) { for (Value v : l) if (!done(v)) return false; return true; }
   private boolean operator(OpDefNode d) { return BuiltInOPs.getOpCode(d.getName()) != 0 || !seen.add(d) || of1(d.getBody()); }
-  private boolean symbol(SymbolNode n) { return BuiltInOPs.getOpCode(n.getName()) != 0 || value(tool.lookup(n, Context.Empty, false)); }
+  private boolean symbol(SymbolNode n) { return BuiltInOPs.getOpCode(n.getName()) != 0 || value(tool.glance(n)); }
   /** `Assert(FALSE, e)`: it always fails. With a condition that can hold, TLC makes the string as well, and goes on. */
   private boolean fails(OpApplNode a) {
     if (a.getArgs().length != 2 || !(a.getArgs()[0] instanceof OpApplNode) || !QuietTool.asserts(tool.lookup(a.getOperator(), Context.Empty, false))) return false;

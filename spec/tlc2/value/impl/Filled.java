@@ -16,7 +16,7 @@ public final class Filled {
     if (a instanceof SetOfTuplesValue) return ((SetOfTuplesValue) a).tupleSet != null && ((SetOfTuplesValue) b).tupleSet == null || more(((SetOfTuplesValue) a).sets, ((SetOfTuplesValue) b).sets);
     if (a instanceof SubsetValue) return ((SubsetValue) a).pset != null && ((SubsetValue) b).pset == null || more(((SubsetValue) a).set, ((SubsetValue) b).set);
     if (a instanceof TupleValue) return more(((TupleValue) a).elems, ((TupleValue) b).elems);
-    if (a instanceof RecordValue) return more(((RecordValue) a).values, ((RecordValue) b).values);
+    if (a instanceof RecordValue) return more(parts(a), parts(b));
     if (a instanceof FcnRcdValue) { FcnRcdValue f = (FcnRcdValue) a, g = (FcnRcdValue) b; return more(f.values, g.values) || f.domain != null && (g.domain == null || more(f.domain, g.domain)); }
     if (a instanceof SetEnumValue) return more(((SetEnumValue) a).elems.toArray(), ((SetEnumValue) b).elems.toArray());
     return true;
@@ -35,7 +35,7 @@ public final class Filled {
     else if (a instanceof SetOfTuplesValue) { SetOfTuplesValue f = (SetOfTuplesValue) a, g = (SetOfTuplesValue) b; if (g.tupleSet == null) f.tupleSet = null; forget(f.sets, g.sets); }
     else if (a instanceof SubsetValue) { SubsetValue f = (SubsetValue) a, g = (SubsetValue) b; if (g.pset == null) f.pset = null; forget(f.set, g.set); }
     else if (a instanceof TupleValue) forget(((TupleValue) a).elems, ((TupleValue) b).elems);
-    else if (a instanceof RecordValue) forget(((RecordValue) a).values, ((RecordValue) b).values);
+    else if (a instanceof RecordValue) forget(parts(a), parts(b));
     else if (a instanceof FcnRcdValue) { FcnRcdValue f = (FcnRcdValue) a, g = (FcnRcdValue) b; forget(f.values, g.values); if (f.domain != null && g.domain != null) forget(f.domain, g.domain); }
     else if (a instanceof SetEnumValue) forget(((SetEnumValue) a).elems.toArray(), ((SetEnumValue) b).elems.toArray());
   }
@@ -142,9 +142,11 @@ public final class Filled {
     if (v instanceof UnionValue) return new Value[] {((UnionValue) v).set}; if (v instanceof SetPredValue) return new Value[] {((SetPredValue) v).inVal}; if (v instanceof SubsetValue) return new Value[] {((SubsetValue) v).set};
     if (v instanceof SetCupValue) return new Value[] {((SetCupValue) v).set1, ((SetCupValue) v).set2}; if (v instanceof SetCapValue) return new Value[] {((SetCapValue) v).set1, ((SetCapValue) v).set2};
     if (v instanceof SetDiffValue) return new Value[] {((SetDiffValue) v).set1, ((SetDiffValue) v).set2}; if (v instanceof SetOfFcnsValue) return new Value[] {((SetOfFcnsValue) v).domain, ((SetOfFcnsValue) v).range};
-    if (v instanceof SetOfRcdsValue) return ((SetOfRcdsValue) v).values; if (v instanceof SetOfTuplesValue) return ((SetOfTuplesValue) v).sets; if (v instanceof TupleValue) return ((TupleValue) v).elems; if (v instanceof RecordValue) return ((RecordValue) v).values;
+    if (v instanceof SetOfRcdsValue) return ((SetOfRcdsValue) v).values; if (v instanceof SetOfTuplesValue) return ((SetOfTuplesValue) v).sets; if (v instanceof TupleValue) return ((TupleValue) v).elems; if (v instanceof RecordValue) return row((RecordValue) v);
     return new Value[0];
   }
+  /** The values of a record in TLC's order, whether somebody has sorted it or not: so two records from the same expression have the same parts at the same places. */
+  private static Value[] row(RecordValue r) { if (r.stays()) return r.values; RecordValue x = r.snapshot(); try { x.normalize(); } catch (RuntimeException e) { } return x.values; } // a name that is there twice: TLC fails there, too
 
   /**
    * `x \in s`, `a \subseteq b`: TLC goes through a union or through the members of `a` until one of them decides. Which one comes first depends on whether the set has a list yet, and that is only known in the run. So here all of them are looked at, and if one

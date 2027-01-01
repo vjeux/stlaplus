@@ -33,9 +33,9 @@ public class Names {
   }
   static final ScheduledExecutorService LATE = Executors.newScheduledThreadPool(1, r -> { Thread t = new Thread(r); t.setDaemon(true); return t; });
 
-  /** The names that TLC takes from classes in Java. */
+  /** The names that TLC takes from classes in Java. The modules for traces have classes with a line in front: `_TLCTrace`, `_JsonTrace`, `_Possible`. */
   static Set<String> methods(String jar) throws Exception {
-    Set<String> r = new HashSet<>(); try (java.util.jar.JarFile j = new java.util.jar.JarFile(jar)) { for (Enumeration<java.util.jar.JarEntry> e = j.entries(); e.hasMoreElements();) { String n = e.nextElement().getName(); if (!n.matches("tlc2/(module|overrides|tool/impl)/[A-Za-z]*\\.class")) continue;
+    Set<String> r = new HashSet<>(); try (java.util.jar.JarFile j = new java.util.jar.JarFile(jar)) { for (Enumeration<java.util.jar.JarEntry> e = j.entries(); e.hasMoreElements();) { String n = e.nextElement().getName(); if (!n.matches("tlc2/(module|overrides|tool/impl)/_?[A-Za-z]*\\.class")) continue;
       try { for (Method m : Class.forName(n.substring(0, n.length() - 6).replace('/', '.'), false, Names.class.getClassLoader()).getDeclaredMethods()) if (Modifier.isPublic(m.getModifiers()) && Modifier.isStatic(m.getModifiers())) r.add(tlc2.tool.impl.TLARegistry.mapName(m.getName())); } catch (LinkageError x) { } } } return r;
   }
   /** Where two lists differ, -1 if nowhere. Names of methods may have changed places. */

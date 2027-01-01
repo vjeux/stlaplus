@@ -54,7 +54,7 @@ public final class Steady {
     }
     private boolean name(SymbolNode n) {
       int op = BuiltInOPs.getOpCode(n.getName()); if (op != 0) return own(op);
-      Object v = names.lookup(n, Context.Empty, false, id); if (v instanceof LazyValue) return false;
+      Object v = Later.glance(names, n, id); if (v instanceof LazyValue) return false;
       if (v instanceof OpDefNode) { OpDefNode d = (OpDefNode) v; int o = BuiltInOPs.getOpCode(d.getName()); if (o != 0) return own(o); return !seen.add(d) || pure(d.getBody()); }
       if (v instanceof OpValue) return QuietTool.pure(v); if (v instanceof Value) return Compiler.plain((Value) v); // one that TLC may list meanwhile could change what comes out
       return n.getKind() == ASTConstants.FormalParamKind || n.getKind() == ASTConstants.UserDefinedOpKind || n.getKind() == ASTConstants.BoundSymbolKind;

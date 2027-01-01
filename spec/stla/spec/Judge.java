@@ -34,7 +34,7 @@ final class Judge {
    */
   private boolean alike(Value a, Value b) {
     if (a == b) return true; Value c = settled(b); if (c != null) b = c; if (!Engine.listed(b) && Terms.keeps(b)) return Terms.keeps(a) && same(a, b); if (Engine.listed(b)) return Engine.listed(a) && Questions.written(a, b) && a.toString().equals(b.toString()); if (a.getClass() != b.getClass()) return false;
-    if (a instanceof TupleValue) return alike(((TupleValue) a).elems, ((TupleValue) b).elems); if (a instanceof RecordValue) return Arrays.equals(((RecordValue) a).names, ((RecordValue) b).names) && alike(((RecordValue) a).values, ((RecordValue) b).values);
+    if (a instanceof TupleValue) return alike(((TupleValue) a).elems, ((TupleValue) b).elems); if (a instanceof RecordValue) { RecordValue x = ((RecordValue) a).snapshot(), y = ((RecordValue) b).snapshot(); return Arrays.equals(x.names, y.names) && alike(x.values, y.values); }
     if (a instanceof FcnRcdValue) { FcnRcdValue f = (FcnRcdValue) a, g = (FcnRcdValue) b; return (f.intv == null) == (g.intv == null) && (f.intv != null ? f.intv.equals(g.intv) : alike(f.domain, g.domain)) && alike(f.values, g.values); } return false;
   }
   /**

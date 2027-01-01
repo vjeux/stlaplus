@@ -31,7 +31,11 @@ public final class Ours {
   static void look(tla2sany.semantic.OpDefNode d, Object v) { if (v instanceof tlc2.value.impl.OpValue && !(v instanceof tlc2.value.impl.OpLambdaValue || v instanceof tlc2.value.impl.OpRcdValue) && !has(v)) for (tla2sany.semantic.FormalParamNode p : d.getParams()) if (p.getArity() > 0) tlc2.value.impl.Foreign.comes(); }
   static boolean has(Object v) { return all.contains(v); }
 
-  private static boolean is(Class<?> c) { Boolean b = known.get(c); if (b == null) known.put(c, b = ask(c)); return b; }
+  private static boolean is(Class<?> c) { Boolean b = known.get(c); if (b == null) { known.put(c, b = ask(c)); if (b && older(c)) tlc2.value.impl.Claims.reads = true; } return b; }
+  /** Classes of the CommunityModules that read the names and values of a record where they are. This program's own ones ask for a `snapshot` first. All 100 releases up to December 2026 were looked at for that. */
+  private static final Set<String> READ = new HashSet<>(Arrays.asList("tlc2.overrides.CBOR", "tlc2.overrides.CSV", "tlc2.overrides.IOUtils", "tlc2.overrides.Json", "tlc2.overrides.SVG"));
+  /** Whether it is such a class from an older release. In Java nobody can say that. */
+  private static boolean older(Class<?> c) { if (!READ.contains(c.getName())) return false; try { return (Boolean) Class.forName("java.lang.Overrides").getMethod("older", Class.class).invoke(null, c); } catch (ReflectiveOperationException e) { return false; } }
   private static boolean ask(Class<?> c) {
     try { return (Boolean) Class.forName("java.lang.Overrides").getMethod("ours", Class.class).invoke(null, c); } catch (ReflectiveOperationException e) { }
     // In Java there is no such class. That is only for tests, and there it counts where a class comes from: from TLC, from the compiler, or from where the index class of the CommunityModules is.

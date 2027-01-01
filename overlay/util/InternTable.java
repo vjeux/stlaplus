@@ -186,8 +186,12 @@ public final class InternTable implements Serializable
         }
     }
 
+    /** sTLA+: whether a checkpoint has brought in its strings when there were others already. Then one text can stand here twice, and which of them is found first can change when the table grows. TLC reads the checkpoint before anything else, so that only happens if somebody runs it several times in one program. */
+    public static boolean twice;
+
     public synchronized void recover(String filename) throws IOException
     {
+        twice |= count > 0;
         BufferedDataInputStream dis = new BufferedDataInputStream(this.chkptName(filename, "chkpt"));
         tokenCnt = dis.readInt();
         try

@@ -50,6 +50,8 @@ final class Forms implements ToolGlobals {
   static final byte HANDS = 45;
   /** An operator in Java that `Operators` doesn't know: `value` is what calls the method, and `all` its arguments. */
   static final byte METHOD = 46;
+  /** A long row of functions with @@, see `Merge`: `value` is what calls the method, and `all` are the functions. */
+  static final byte TABLE = 47;
 
   static { if (!EXCEPT_AT.bound) EXCEPT_AT.bind(); }
 
@@ -71,7 +73,7 @@ final class Forms implements ToolGlobals {
   /** What this name stands for was found out while the constants got their values. */
   static void young(final SymbolNode n) { synchronized (SymbolNode.class) { names.add(n); } }
   /** A tool is ready. */
-  static void ready() { Pieces.done(); synchronized (SymbolNode.class) { for (final SymbolNode n : names) n.stands = null; for (final Expr e : early) e.renew(); early = new ArrayList<>(); names = new ArrayList<>(); } }
+  static void ready() { synchronized (SymbolNode.class) { for (final SymbolNode n : names) n.stands = null; for (final Expr e : early) e.renew(); early = new ArrayList<>(); names = new ArrayList<>(); } }
 
   /** The names of the first two parts, and the second one itself if it is a number that stands there. */
   private static void parts(final Tool t, final Expr e, final Expr[] l) { e.held = name(t, l[0]); e.also = l.length > 1 ? name(t, l[1]) : null; e.value = null; if (l.length == 2 && stands(t, e, l[1]) && !(e.value instanceof IntValue)) e.value = null; }
@@ -184,7 +186,9 @@ final class Forms implements ToolGlobals {
   private static boolean firm(final Value v) { if (v instanceof IntValue || v instanceof BoolValue || v instanceof StringValue || v instanceof ModelValue) return true; if (!(v instanceof TupleValue)) return false; for (final Value x : ((TupleValue) v).elems) if (!firm(x)) return false; return true; }
   /** <<1, x, "a">>, {1, x} and [a |-> 1, b |-> x]: the numbers and the strings that stand there, and null for all other parts. TLC doesn't count these, and nobody has to look at them any more. */
   static final class Fixed extends Known { final Value[] values; Fixed(final Value[] v) { values = v; } }
-  private static Fixed fixed(final Expr[] l) { Value[] v = null; for (int i = 0; i < l.length; i++) if (l[i].form == VALUE || l[i].form == NUMBER) { if (v == null) v = new Value[l.length]; v[i] = l[i].value; } return v == null ? null : new Fixed(v); }
+  private static Fixed fixed(final Expr[] l) { return fixed(l, null); }
+  /** `n`: for a record whose values stand where their names do in TLC's order, see `Names`. */
+  private static Fixed fixed(final Expr[] l, final Names n) { Value[] v = null; for (int i = 0; i < l.length; i++) if (l[i].form == VALUE || l[i].form == NUMBER) { if (v == null) v = new Value[l.length]; v[n == null ? i : n.to[i]] = l[i].value; } return v == null ? null : new Fixed(v); }
   /** a.b.c: what stands in front, and the names of the fields; `places`: where each one was in the last record that came by. */
   /** Where a field was last time, to begin with. */ private static int nowhere() { return Claims.brings ? Expr.NOWHERE : 0; }
   static final class Path extends Known {
@@ -219,7 +223,7 @@ final class Forms implements ToolGlobals {
       }
       if (n.java != 0) return java(t, e) ? e.form : OTHER; if (t.hands && n instanceof FormalParamNode && e.node.getToolObject(Once.ID) == null) { e.held = n; e.all = in(t, e, l); return OPERATOR; }
       Object v = n.stands; if (v == null) v = Calls.stands(t, n);
-      if (v instanceof MethodValue && e.node.getToolObject(Once.ID) == null && n.unbound(e)) { e.value = (Value) v; e.all = in(t, e, l); return METHOD; }
+      if (v instanceof MethodValue && e.node.getToolObject(Once.ID) == null && n.unbound(e)) { e.value = (Value) v; if (l.length == 2 && Merge.is(a, v)) { e.all = in(t, e, Merge.parts(a)); return TABLE; } e.all = in(t, e, l); return METHOD; }
       if (v == n && hands(t, e, n)) { e.known = new Calls.Site(t, (OpDefNode) n, in(t, e, l)); return HANDS; }
       if (v != n || !calls(t, e, n)) return OTHER; final SemanticNode x = Small.of(t, a, (OpDefNode) n); if (x != null) { e.one = Expr.of(x); return COPY; }
       e.known = new Calls.Site(t, (OpDefNode) n, in(t, e, l)); return l.length == 1 ? CALL1 : l.length == 2 ? CALL2 : l.length == 3 ? CALL3 : CALL;
@@ -241,7 +245,7 @@ final class Forms implements ToolGlobals {
       case OPCODE_rc: {
         final UniqueString[] s = new UniqueString[l.length]; final Expr[] p = new Expr[l.length];
         for (int i = 0; i < s.length; i++) { final ExprOrOpArgNode[] x = ((OpApplNode) l[i]).getArgs(); final Object v = x[0].getToolObject(Tool.toolId); if (!(v instanceof StringValue)) return OTHER; s[i] = ((StringValue) v).getVal(); p[i] = in(t, e, x[1]); }
-        boolean b = true; for (int i = 1; i < s.length; i++) b &= s[i - 1].compareTo(s[i]) < 0; e.sort = (byte) (b && !t.guests ? 1 : 0); e.held = s; e.all = p; e.known = fixed(p); return RECORD;
+        final Names order = t.guests ? null : Names.of(s); e.sort = (byte) (order != null ? 1 : 0); e.held = order != null ? order : s; e.all = p; e.known = fixed(p, order); return RECORD;
       }
       default: return OTHER;
     }

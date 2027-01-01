@@ -3041,13 +3041,42 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 	/** sTLA+: these get their numbers with the first selector, and there is one for each TRUE and each FALSE. */
 	public static void signs() { GG.get(); LL.get(); COLON.get(); }
 
+	/** sTLA+: whether the names are there that come with the first selector. Their numbers have to stay as they are. */
+	private boolean signed;
+	private static final ExprOrOpArgNode[] NO_ARGS = new ExprOrOpArgNode[0];
+	/** sTLA+: what stands for a minus in front of something. */
+	private static final UniqueString.Kept MINUS = new UniqueString.Kept("-.");
+
+	/**
+	 * sTLA+: what `selectorToNode` makes of a name without a prefix, and nearly all names are that: one node with the symbol and its arguments. Null if there is anything special about it. Nothing has happened by then, so the selector does all of it, and says what is wrong.
+	 * `opArgs`: the arguments with their parentheses, or null. `whole`: the name and its arguments.
+	 */
+	private OpApplNode plainName(final SyntaxTreeNode id, final SyntaxTreeNode opArgs, final SyntaxTreeNode whole, final ModuleNode cm) throws AbortException {
+		final SyntaxTreeNode[] h = id.getHeirs(); final SyntaxTreeNode name = h[1]; if (name.getKind() != IDENTIFIER || h[0].getHeirs().length != 0) return null;
+		if (!signed) { signed = true; signs(); }
+		// Synonyms are signs, or begin with a backslash. So an identifier has none.
+		final SymbolNode s = symbolTable.resolveSymbol(name.getUS()); if (s == null) return null;
+		switch (s.getKind()) {
+			case ConstantDeclKind: case VariableDeclKind: case FormalParamKind: case BuiltInKind: case UserDefinedOpKind:
+			case NewConstantKind: case NewVariableKind: case NewStateKind: case NewActionKind: case NewTemporalKind: break;
+			default: return null;
+		}
+		final SyntaxTreeNode[] a = opArgs == null ? null : opArgs.getHeirs(); final int n = a == null ? 0 : (a.length - 1) / 2; if (n != s.getArity()) return null;
+		final ExprOrOpArgNode[] l = n == 0 ? NO_ARGS : new ExprOrOpArgNode[n]; for (int i = 0; i < n; i++) l[i] = generateExprOrOpArg(s, name, i, a[2 * i + 1], cm);
+		final OpApplNode r = new OpApplNode(s, l, whole, cm, errors); if (s.getKind() == UserDefinedOpKind) r.subExpressionOf = s; return r;
+	}
+
+	/** sTLA+: the symbol of an operator between, in front of or behind its operands. The parser never puts a prefix in front of one: I!+ is only possible as I!+(a, b). Null if there is no such symbol: then `generateGenID` says that. */
+	private SymbolNode plainOperator(final TreeNode id, final boolean unaryNegKludge) {
+		final UniqueString us = id.heirs()[1].getUS(); return symbolTable.resolveSymbol(Operators.resolveSynonym(unaryNegKludge && us.toString().equals("-") ? MINUS.get() : us));
+	}
+
 	/** sTLA+: one node for a piece of plain data, see `Plain`. Null if a record in it has a field twice: then its parts come one by one, and the one that is wrong gets its message. */
 	private OpApplNode plain(final Plain p, final ModuleNode cm) {
 		final Context c = Context.getGlobalContext(); if (p.symbols != null && p.symbols != c) return null; // somebody has a graph of this tree already, with other symbols of SANY's own
-		if (!p.strings(names, cm.fields)) return null; p.symbols = c;
+		if (!p.strings(cm.fields)) return null; p.symbols = c;
 		final OpApplNode n = new OpApplNode(c.getSymbol(p.isKind(N_Tuple) ? OP_tup : p.isKind(N_SetEnumerate) ? OP_se : OP_rc), p); if ((p.bits & Plain.RECORD) != 0) cm.addRecord(n); return n;
 	}
-	private final Plain.Names names = new Plain.Names();
 
 	private final ExprNode generateExpressionOrLAP(TreeNode treeNode, ModuleNode cm, boolean allowLabeledAP)
 			/***********************************************************************
@@ -3078,10 +3107,13 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			return generateExpression(children[1], cm);
 
 		case N_InfixExpr:
+			opn = plainOperator(children[1], false); genID = null; // sTLA+
+			if (opn == null) {
 			genID = generateGenID(children[1], cm);
 
-			sns = new ExprOrOpArgNode[2];
 			opn = symbolTable.resolveSymbol(Operators.resolveSynonym(genID.getCompoundIDUS()));
+			}
+			sns = new ExprOrOpArgNode[2];
 			if (opn == null) {
 				// An unknown infix operator would have been caught at the
 				// syntax parser level. Check almost certainly unreachable.
@@ -3102,9 +3134,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 
 			// 2 get rightmost part of the possibly compound Op itself;
 			op = ss[1];
+			opn = plainOperator(children[0], true); genID = null; // sTLA+
+			if (opn == null) {
 			genID = generateGenID(children[0], cm, true);
-			sns = new ExprOrOpArgNode[1];
 			opn = symbolTable.resolveSymbol(Operators.resolveSynonym(genID.getCompoundIDUS()));
+			}
+			sns = new ExprOrOpArgNode[1];
 
 			if (opn == null) {
 				// An unknown prefix operator would have been caught at the
@@ -3120,10 +3155,13 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			return new OpApplNode(opn, sns, treeNode, cm, errors); // constructor 2
 
 		case N_PostfixExpr:
+			opn = plainOperator(children[1], false); genID = null; // sTLA+
+			if (opn == null) {
 			genID = generateGenID(children[1], cm);
 
-			sns = new ExprNode[1];
 			opn = symbolTable.resolveSymbol(Operators.resolveSynonym(genID.getCompoundIDUS()));
+			}
+			sns = new ExprNode[1];
 			if (opn == null) {
 				// An unknown postfix operator would have been caught at the
 				// syntax parser level. Check almost certainly unreachable.
@@ -3186,7 +3224,8 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			}
 			;
 
-			ExprNode retVal = (ExprNode) selectorToNode(genIdToSelector(sTreeNode), 0, false, false, cm);
+			ExprNode retVal = plainName(sTreeNode, null, sTreeNode, cm); // sTLA+
+			if (retVal == null) retVal = (ExprNode) selectorToNode(genIdToSelector(sTreeNode), 0, false, false, cm);
 
 			/*********************************************************************
 			 * A function definition generates an OpDefNode whose body is an * OpApplNode
@@ -3268,6 +3307,8 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 				);
 			}
 			;
+
+			final OpApplNode plain = plainName(genIdNode, opApplNode, (SyntaxTreeNode) treeNode, cm); if (plain != null) return plain; // sTLA+
 
 			Selector sel = genIdToSelector(genIdNode);
 			sel.args[sel.args.length - 1] = opApplNode;

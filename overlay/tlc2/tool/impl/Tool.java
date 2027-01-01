@@ -218,7 +218,7 @@ public abstract class Tool
       this.steadies = this.getSpecProcessor().steadies.isEmpty() ? null : this.getSpecProcessor().steadies; this.early = null;
 
       this.toolMode = mode;
-      if (mode != Mode.MC_DEBUG) this.close(); else { this.settled = false; this.calm = false; } if (this.stirs != null && this.settled && !this.stirs.heard) this.stirs.solids(); this.stirs = null; // sTLA+: the debugger shows all names
+      if (mode != Mode.MC_DEBUG) this.close(); else { this.settled = false; this.calm = false; } if (this.stirs != null && this.settled) this.stirs.solids(); this.stirs = null; // sTLA+: the debugger shows all names
       this.only = alone(); this.swift = this instanceof FastTool && !coverage && mode != Mode.MC_DEBUG; this.young = false; if (this.swift) Forms.ready(); // sTLA+
 		// set variables to the static filed in the state
 		if (mode == Mode.Simulation || mode == Mode.Executor || mode == Mode.MC_DEBUG || Boolean.getBoolean(TLCSTATEMUTEXT_KEY)) {
@@ -302,8 +302,8 @@ public abstract class Tool
   /** sTLA+: for `Answers`: whether expressions are counted now; and counts so many for an answer that is there already, as if it had been worked out. False if somebody has to look at the number on the way. */
   final boolean counted() { return this.counts; }
   final boolean costs(final int n) { return !this.counts || n >= 0 && this.passed(n); }
-  /** sTLA+: whether definitions may keep their last answers: nothing in the specification can be noticed, and all definitions have the values that they keep. */
-  final boolean keeps() { return this.hushed && !this.young && this.swift && !this.guests && KEEPS; }
+  /** sTLA+: whether definitions may keep their last answers: somebody has looked at all of them, and they have the values that they keep. For each single one, `SymbolNode.solid` says whether something in it can be noticed. */
+  final boolean keeps() { return this.settled && !this.young && this.swift && !this.guests && KEEPS; }
   static final boolean KEEPS = !"false".equals(System.getProperty("stla.answers")); Answers answers;
   public final long most() { return this.most; }
   /** `n`: how many there were until now, and `most`: after how many somebody has to stop. */
@@ -359,12 +359,12 @@ public abstract class Tool
   /** Whether the nodes write down where a field was in the last record, and whether a record that isn't sorted can be read without a lock. With an operator of the user's nobody does: it can give a record that has a field twice, and TLC takes the first one. That is known before anything is worked out, so nobody asks for it at each r.f, see `Expr.NOWHERE`. */
   private static boolean alone() { return TLCGlobals.alone() && !tlc2.value.impl.Claims.brings; }
   private final Value field(final Expr e, final Value v) {
-    if (!(v instanceof RecordValue)) return null; final RecordValue r = (RecordValue) v; if (!this.only && !r.isNormalized()) return null; final int had = e.place, k = r.place(e.field, had); if (k < 0) return null; if (k != had && (this.only || had == 0)) e.place = k; return r.values[k];
+    if (!(v instanceof RecordValue)) return null; final RecordValue r = (RecordValue) v; if (!this.only && !r.stays()) return null; final int had = e.place, k = r.place(e.field, had); if (k < 0) return null; if (k != had && (this.only || had == 0)) e.place = k; return r.values[k];
   }
   private final Value fields(final Forms.Path p, final Value from) {
-    if (!(from instanceof RecordValue)) return null; final RecordValue r = (RecordValue) from; if (!this.only && !r.isNormalized()) return null; int had = p.k1, k = r.place(p.f1, had); if (k < 0) return null; if (k != had && (this.only || had == 0)) p.k1 = k; final Value v = r.values[k];
-    final int n = p.length; if (n == 1) return v; if (!(v instanceof RecordValue)) return null; final RecordValue s = (RecordValue) v; if (!this.only && !s.isNormalized()) return null; had = p.k2; k = s.place(p.f2, had); if (k < 0) return null; if (k != had && (this.only || had == 0)) p.k2 = k; final Value w = s.values[k];
-    if (n == 2) return w; if (!(w instanceof RecordValue)) return null; final RecordValue t = (RecordValue) w; if (!this.only && !t.isNormalized()) return null; had = p.k3; k = t.place(p.f3, had); if (k < 0) return null; if (k != had && (this.only || had == 0)) p.k3 = k; return t.values[k];
+    if (!(from instanceof RecordValue)) return null; final RecordValue r = (RecordValue) from; if (!this.only && !r.stays()) return null; int had = p.k1, k = r.place(p.f1, had); if (k < 0) return null; if (k != had && (this.only || had == 0)) p.k1 = k; final Value v = r.values[k];
+    final int n = p.length; if (n == 1) return v; if (!(v instanceof RecordValue)) return null; final RecordValue s = (RecordValue) v; if (!this.only && !s.stays()) return null; had = p.k2; k = s.place(p.f2, had); if (k < 0) return null; if (k != had && (this.only || had == 0)) p.k2 = k; final Value w = s.values[k];
+    if (n == 2) return w; if (!(w instanceof RecordValue)) return null; final RecordValue t = (RecordValue) w; if (!this.only && !t.stays()) return null; had = p.k3; k = t.place(p.f3, had); if (k < 0) return null; if (k != had && (this.only || had == 0)) p.k3 = k; return t.values[k];
   }
   /** f[x], and f[x][y]. */
   @Jump private final Value entry(final Expr e, final Context c) {
@@ -399,7 +399,7 @@ public abstract class Tool
   @Jump private final int among(final Expr e, final Context c) {
     final Value x = this.there1(e, c); if (x == null) return -1;
     if (e.sort == Loops.WORDS) { final Loops.Words w = (Loops.Words) e.known; if (!w.plain || !(x instanceof StringValue)) return w.models && (x instanceof RecordValue || x instanceof IntValue || x instanceof TupleValue || x instanceof FcnRcdValue || x instanceof BoolValue) ? 0 : -1; /* TLC asks each model value whether x is the same, and it says no */ final UniqueString s = ((StringValue) x).val; final Value[] l = w.values; for (int i = 0; i < l.length; i++) { final Value v = l[i]; if (v instanceof StringValue) { final UniqueString t = ((StringValue) v).val; if (t == s || t.equals(s)) return 1; } } return 0; }
-    final Value f = this.there1(e.two, c); if (f instanceof RecordValue && x instanceof StringValue && (this.only || ((RecordValue) f).isNormalized())) return ((RecordValue) f).place(((StringValue) x).val, 0) >= 0 ? 1 : 0;
+    final Value f = this.there1(e.two, c); if (f instanceof RecordValue && x instanceof StringValue && (this.only || ((RecordValue) f).stays())) return ((RecordValue) f).place(((StringValue) x).val, 0) >= 0 ? 1 : 0;
     if (f instanceof TupleValue && x instanceof IntValue) { final int i = ((IntValue) x).val; return i > 0 && i <= ((TupleValue) f).elems.length ? 1 : 0; }
     if (f instanceof FcnRcdValue && x instanceof IntValue) { final tlc2.value.impl.IntervalValue d = ((FcnRcdValue) f).intv; if (d != null) { final int i = ((IntValue) x).val; return i >= d.low && i <= d.high ? 1 : 0; } return Operators.listed(f, x) != null ? 1 : -1; } return -1;
   }
@@ -453,7 +453,7 @@ public abstract class Tool
       case Forms.DOMAIN: return this.domain(e, c, m);
       case Forms.EACH: return Loops.each(this, e, c, m);
       case Forms.COPY: return this.copy(e, c, m);
-      case Forms.OPERATOR: return this.operator(e, c, m); case Forms.HANDS: return this.hands(e, c, m); case Forms.METHOD: return this.method(e, c, m);
+      case Forms.OPERATOR: return this.operator(e, c, m); case Forms.HANDS: return this.hands(e, c, m); case Forms.METHOD: return this.method(e, c, m); case Forms.TABLE: return Merge.of(this, e, c, m);
       case Forms.FUNCTION: return Loops.function(this, e, c, m); case Forms.SETS: return Loops.sets(this, e, c, m); case Forms.CHOOSE: return Loops.choose(this, e, c, m);
       default: return this.other(e, c, m);
     }
@@ -485,17 +485,17 @@ public abstract class Tool
   }
   /**
    * sTLA+: [f EXCEPT ![a].b = x, ...]. TLC makes a new value for each part, with everything that is in the one before, and nobody but the next part sees it. Here a record or a sequence is copied once, and the parts with one field or one place write into that copy: `mine` is its list.
-   * A record is only copied when the first new value is there: whatever that compares can sort the record, and then the copy is sorted, too. With several workers another one could be sorting it now, so it has to be sorted already.
+   * A record is only copied when the first new value is there: whatever that compares can sort the record, and then the copy is sorted, too. With several workers another one could be moving its fields now, so nobody may do that any more.
    */
   @Apart private final Value except(final Expr e, final Context c, final Moment m) {
     this.tick(); final Forms.Updates u = (Forms.Updates) e.known; Value result = this.go(e.one, c, m); Value[] mine = null;
     for (int i = 0; i < u.to.length; i++) {
       final Expr[] cmpts = u.paths[i]; final UniqueString f = u.fields[i];
-      if (f != null && result instanceof RecordValue && (this.only || result.isNormalized() || mine == ((RecordValue) result).values)) {
+      if (f != null && result instanceof RecordValue && (this.only || ((RecordValue) result).stays() || mine == ((RecordValue) result).values)) {
         final RecordValue q = (RecordValue) result; int k = q.place(f, u.places[i]);
         if (k >= 0 && q.values[k] != null) { // a null is no field for TLC: it warns, and changes nothing
           final Value x = this.go(u.to[i], c.with(EXCEPT_AT, q.values[k]), m);
-          if (mine != q.values) { final boolean b = q.isNormalized(); final UniqueString[] n = q.names; k = q.place(f, k); if (this.only) u.places[i] = k; mine = q.values.clone(); result = new RecordValue(b ? n : n.clone(), mine, b); }
+          if (mine != q.values) { k = q.place(f, k); if (this.only) u.places[i] = k; mine = q.values.clone(); result = q.with(mine); }
           mine[k] = x; continue;
         }
       }
@@ -513,9 +513,13 @@ public abstract class Tool
   @Apart private final Value domain(final Expr e, final Context c, final Moment m) { this.tick(); final Value arg = this.one(e, c, m); if (!(arg instanceof FunctionValue)) Assert.fail("Attempted to apply the operator DOMAIN to a non-function\n(" + arg.getKindString() + ")\n" + e, e.node, c); return ((FunctionValue) arg).getDomain(); }
   @Apart private final Value tuple(final Expr e, final Context c, final Moment m) { this.tick(); return new TupleValue(this.all(e, c, m), m.cm); }
   @Apart private final Value set(final Expr e, final Context c, final Moment m) { this.tick(); return new SetEnumValue(new ValueVec(this.all(e, c, m)), false, m.cm); }
-  /** sTLA+: a record gets a list of names of its own, because it can sort it. If they stand in their order here (`sort`), nobody ever moves them, and all records from here can have the same list. Such a record counts as one that nobody has sorted yet, as in TLC: DOMAIN of it finds other errors. */
+  /** sTLA+: a record (`sort`: see `Names`). Its values are worked out in the order of the text, as in TLC, and each one comes where its name stands in TLC's order. Without that it gets a list of names of its own, because TLC sorts it where it is. */
   @Apart private final Value record(final Expr e, final Context c, final Moment m) {
-    this.tick(); final Value[] v = this.all(e, c, m); final UniqueString[] n = (UniqueString[]) e.held; if (e.sort != 0) return new RecordValue(n, v, false, m.cm); final UniqueString[] names = new UniqueString[n.length]; System.arraycopy(n, 0, names, 0, names.length); return new RecordValue(names, v, false, m.cm);
+    this.tick(); if (e.sort != 0) return this.written(e, c, m); final Value[] v = this.all(e, c, m); final UniqueString[] n = (UniqueString[]) e.held; final UniqueString[] names = new UniqueString[n.length]; System.arraycopy(n, 0, names, 0, names.length); return new RecordValue(names, v, false, m.cm);
+  }
+  @Here private final Value written(final Expr e, final Context c, final Moment m) {
+    final tlc2.value.impl.Names n = (tlc2.value.impl.Names) e.held; final Expr[] l = e.all; final int[] to = n.to; final Forms.Fixed f = (Forms.Fixed) e.known; final Value[] v; if (f == null) { v = new Value[l.length]; for (int i = 0; i < l.length; i++) v[to[i]] = this.go(l[i], c, m); return RecordValue.written(n, v, m.cm); }
+    final Value[] w = f.values; v = w.clone(); for (int i = 0; i < l.length; i++) { final int k = to[i]; if (w[k] == null) v[k] = this.go(l[i], c, m); } return RecordValue.written(n, v, m.cm);
   }
   /** sTLA+: the values of all parts, one after the other. */
   private final Value[] all(final Expr e, final Context c, final Moment m) {
@@ -631,8 +635,8 @@ public abstract class Tool
     }
   }
   @Apart private final Value row(final Expr a, final int k, final Context c, final Moment m) {
-    final Expr[] l = a.all; final Value[] v = new Value[l.length]; for (int i = 0; i < v.length; i++) { final Value x = this.there(l[i], c); if (x == null) return null; v[i] = x; } if (k == Forms.TUPLE) return new TupleValue(v, m.cm);
-    final UniqueString[] n = (UniqueString[]) a.held; return new RecordValue(a.sort != 0 ? n : n.clone(), v, false, m.cm);
+    final Expr[] l = a.all; final Value[] v = new Value[l.length]; final tlc2.value.impl.Names n = k == Forms.RECORD && a.sort != 0 ? (tlc2.value.impl.Names) a.held : null; for (int i = 0; i < v.length; i++) { final Value x = this.there(l[i], c); if (x == null) return null; v[n != null ? n.to[i] : i] = x; }
+    return k == Forms.TUPLE ? new TupleValue(v, m.cm) : n != null ? RecordValue.written(n, v, m.cm) : new RecordValue(((UniqueString[]) a.held).clone(), v, false, m.cm);
   }
   @Apart private final Value call1Far(final Expr e, final Context c, final Moment m) {
     final Calls.Site s = (Calls.Site) e.known; if (this.careful(s, c, m)) return this.call(e, c, m); this.tick(); final Context c1 = this.first(s.p1, s.a1, s.h1, c, m); return s.asked != 0 ? Answers.of(this, s, c1, m) : this.go(s.body, c1, m);
@@ -739,16 +743,18 @@ public abstract class Tool
   /** All modules, also those that are written inside of another one. */
   static ModuleNode[] modules(final ModuleNode[] all) { final java.util.LinkedHashSet<ModuleNode> l = new java.util.LinkedHashSet<>(); for (final ModuleNode m : all) with(m, l); return l.toArray(new ModuleNode[0]); }
   private static void with(final ModuleNode m, final java.util.Set<ModuleNode> l) { if (l.add(m)) for (final ModuleNode i : m.getInnerModules()) with(i, l); }
+  /** sTLA+: see `Later`. */
+  public final Object glance(final SymbolNode n) { return Later.glance(this, n, toolId); }
   /** sTLA+: what is known since the constants began; null afterwards. No first value: see `young`. */
   private Stirs stirs;
   private final void close(final ModuleNode[] files, final tla2sany.modanalyzer.SpecObj spec) {
     final ModuleNode[] all = modules(Stirs.own(files, spec)); // nobody comes to the other ones before the search is over. While the constants get their values, that only saves time: everything is looked at once more when the tool is ready
     // On purpose, this one asks for all modules: a class of the user's can have an operator for TLC or TLCExt. No case is known where that matters for those that TLC has only brought along.
-    this.hands = false; this.guests = false; for (final ModuleNode m : modules(files)) for (final OpDefNode d : m.getOpDefs()) if (QuietTool.strange(this.lookup(d))) this.guests = true;
+    this.hands = false; this.guests = false; for (final ModuleNode m : modules(files)) for (final OpDefNode d : m.getOpDefs()) if (QuietTool.strange(this.glance(d))) this.guests = true;
     this.settled = false; if (this instanceof FastTool && !coverage && !LazyValue.LAZYEVAL_OFF) { this.stirs = Stirs.mark(this, all, this.stirs); this.settled = this.stirs.settled; } this.calm = this.settled; this.loud = Stirs.loud(); this.hushed = this.settled && !this.stirs.heard; this.bare = this.stirs == null || this.stirs.heard && this.stirs.keeps;
-    if (this instanceof FastTool && !coverage) { for (final ModuleNode m : all) for (final OpDefNode d : m.getOpDefs()) d.java = Operators.kind(d, this.lookup(d)); this.direct = true; }
+    if (this instanceof FastTool && !coverage) { for (final ModuleNode m : all) for (final OpDefNode d : m.getOpDefs()) d.java = Operators.kind(d, this.glance(d)); this.direct = true; }
     // An operator in Java that a user has brought gets the chain, and can do with it what it likes.
-    for (final ModuleNode m : all) for (final OpDefNode d : m.getOpDefs()) if (d.getBody() != null) { final Object v = this.lookup(d); if (v instanceof tlc2.value.impl.EvaluatingValue && QuietTool.strange(v)) return; }
+    for (final ModuleNode m : all) for (final OpDefNode d : m.getOpDefs()) if (d.getBody() != null) { final Object v = this.glance(d); if (v instanceof tlc2.value.impl.EvaluatingValue && QuietTool.strange(v)) return; }
     // A name of a LET that is declared RECURSIVE and has no arguments finds the one of the call before in TLC's chain, also through other definitions. So what a definition gives can depend on whoever has called it, and nobody can leave names out or keep a value. Also with `-coverage`, where nobody asks `Stirs`.
     for (final ModuleNode m : all) if (SymbolNode.odd(m)) return;
     for (final ModuleNode m : all) for (final SymbolNode[] l : new SymbolNode[][] {m.getOpDefs(), m.getThmOrAssDefs()}) defs: for (final SymbolNode d : l) { if (text(d) == null || params(d) == null) continue; for (final FormalParamNode p : params(d)) if (p.getArity() > 0) continue defs; d.closed = 1; }
@@ -2613,7 +2619,7 @@ public abstract class Tool
           else if (val instanceof Value) {
             res = (Value)val;
             if (val instanceof OpValue) {
-           	  res = ((OpValue) val).eval(this, args, c, s0, s1, control, cm);
+           	  res = this.direct && args.length == 2 && Merge.is(expr, val) ? Merge.of(this, expr, (OpValue) val, c, m) : ((OpValue) val).eval(this, args, c, s0, s1, control, cm); // sTLA+: a long row of functions in one go
             }
           }
           /*********************************************************************

@@ -147,7 +147,7 @@ public class Linter {
 		final Names names = new Names(m); final java.util.Set<UniqueString> clash = new java.util.HashSet<>(); for (final UniqueString u : m.fields) { if (names.has(u)) { clash.add(u); } }
 		List<OpApplNode> records = m.records(true);
 		if (!clash.isEmpty()) {
-			records = new ArrayList<>(); final Plain.Names plain = new Plain.Names(); for (final OpApplNode r : m.records(true)) { if (!r.piece()) { records.add(r); } else if (r.plain() == null || r.plain().has(plain, clash)) { r.records(records); } }
+			records = new ArrayList<>(); for (final OpApplNode r : m.records(true)) { if (!r.piece()) { records.add(r); } else if (r.plain() == null || r.plain().has(clash)) { r.records(records); } }
 		}
 
 		Records known = null; // sTLA+

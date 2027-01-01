@@ -274,6 +274,8 @@ public class OpDefNode extends OpDefOrDeclNode
   int around;
   /** sTLA+: see `Quick`. */
   Quick.Def def;
+  /** sTLA+: which symbols are in its body; null if nobody has written that down, or if it doesn't count any more. */
+  Contents contents; public final Contents contents() { final Contents c = this.contents; return c == null ? null : c.current(); }
     /***********************************************************************
     * A recursive section is any maximal region of the spec within which   *
     * some operator has been declared in a RECURSIVE statement but not     *
@@ -741,6 +743,9 @@ public class OpDefNode extends OpDefOrDeclNode
    //              params[i].getArity() == ((OpArgNode)arg).getArity());
   }
 
+  /** sTLA+: the place for a message in `match`. TLC asks for it each time, and hardly ever needs it. */
+  private static Location loc(final OpApplNode a) { return a.getTreeNode() != null ? a.getTreeNode().getLocation() : null; }
+
   /**
    * This method is called at the end of OpApplNode constructors to
    * make sure the OpApplNode is correct by "matching" the argument
@@ -761,17 +766,13 @@ public class OpDefNode extends OpDefOrDeclNode
     boolean           result     = true;                 // Remains true unless an error is detected
     boolean           tempResult = true;
 
-    Location loc = (oanParent.getTreeNode() != null
-                    ? oanParent.getTreeNode().getLocation()
-                    : null);
-
     // If THIS OpDefNode defines a module instance, then something is clearly wrong
     //   since a module instance node should not be under an OpApplNode
     if (this.getKind() == ModuleInstanceKind) {
       // Would have already been caught by "incomplete name" error.
       errors.addMessage(
         ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
-        loc,
+        loc(oanParent),
         "Module instance identifier where operator should be."
       );
       result = false;
@@ -784,7 +785,7 @@ public class OpDefNode extends OpDefOrDeclNode
             // Another duplicate arity check.
             errors.addMessage(
               ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
-              loc,
+              loc(oanParent),
               "Illegal expression used as argument %s to operator '%s'.",
               (i+1),
               this.getName()
@@ -795,7 +796,7 @@ public class OpDefNode extends OpDefOrDeclNode
       }
       else  {// null arg vector; supposedly cannot happen
         throw errors.addMessage(ErrorCode.INTERNAL_ERROR,
-                        loc,
+                        loc(oanParent),
                         "Internal error: null args vector for operator '%s' that should take "
                             + "variable number of args.",
                         this.getName());
@@ -805,7 +806,7 @@ public class OpDefNode extends OpDefOrDeclNode
       // It is an operator with a fixed number of params (possibly zero)
       if (args == null | params == null) { // args vector should never be null
         throw errors.addMessage(ErrorCode.INTERNAL_ERROR,
-                        loc,
+                        loc(oanParent),
                         "Internal error: Null args or params vector for operator '%s'.",
                         this.getName());
       }
@@ -814,7 +815,7 @@ public class OpDefNode extends OpDefOrDeclNode
         if (params.length != args.length) {
           // Another duplicate arity check.
           errors.addMessage(ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
-                          loc,
+                          loc(oanParent),
                           "Wrong number of arguments (%s) given to operator '%s', \n"
                               + "which requires %s arguments.",
                           args.length,
@@ -833,7 +834,7 @@ public class OpDefNode extends OpDefOrDeclNode
               if (args[i] instanceof OpArgNode) {
                 // Another duplicate arity check.
                 errors.addMessage(ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
-                                loc,
+                                loc(oanParent),
                                 "Non-expression used as argument number %s to BuiltIn operator '%s'.",
                                 (i + 1),
                                 this.getName());
@@ -849,7 +850,7 @@ public class OpDefNode extends OpDefOrDeclNode
                 if (args[i] instanceof OpArgNode) {
                   // Another duplicate arity check.
                   errors.addMessage(ErrorCode.SUSPECTED_UNREACHABLE_CHECK,
-                                  loc,
+                                  loc(oanParent),
                                   "Operator used in argument number %s has incorrect number of arguments.",
                                   (i+1));
                   result = false;
@@ -859,7 +860,7 @@ public class OpDefNode extends OpDefOrDeclNode
                 // OpArgNode of correct arity must be passed in this arg position
                 if (! matchingOpArgOperand(args[i],i)) {
                   errors.addMessage(ErrorCode.HIGHER_ORDER_OPERATOR_ARGUMENT_HAS_INCORRECT_ARITY,
-                                  loc,
+                                  loc(oanParent),
                                   "Argument number %s to operator '%s' \n"
                                       + "should be a %s-parameter operator.",
                                   (i+1),
@@ -869,7 +870,7 @@ public class OpDefNode extends OpDefOrDeclNode
                 }
               } else { // if params[i].getArity() < 0
                 errors.addMessage(ErrorCode.INTERNAL_ERROR,
-                                loc,
+                                loc(oanParent),
                                 "Internal error: Operator '%s' indicates that it requires \n"
                                     + "a negative number of arguments.",
                                 this.getName());

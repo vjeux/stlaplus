@@ -39,7 +39,7 @@ final class Large {
     else if (v instanceof OpDefNode && BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0 && seen.add(v)) add(((OpDefNode) v).getBody());
     else if (v instanceof Value && !(v instanceof OpValue) && seen.add(v)) repeats |= tlc2.value.impl.Filled.repeats((Value) v);
   }
-  private void name(SymbolNode s) { if (s != null && BuiltInOPs.getOpCode(s.getName()) == 0) value(tool.lookup(s, Context.Empty, false)); }
+  private void name(SymbolNode s) { if (s != null && BuiltInOPs.getOpCode(s.getName()) == 0) value(tool.glance(s)); }
   private void look(SemanticNode e) {
     n++;
     switch (e.getKind()) {

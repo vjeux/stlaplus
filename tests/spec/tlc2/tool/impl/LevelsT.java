@@ -38,17 +38,21 @@ public class LevelsT implements ToolGlobals {
   final Tool t; final Slow slow; final Levels one; final Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>()); LevelsT(Tool t) { this.t = t; slow = new Slow(t); one = new Levels(t, t.getId()); }
   void all(String m) {
     if (t.getSpecProcessor().getSpecObj() == null) return;
-    for (ModuleNode n : Tool.modules(t.getSpecProcessor().getSpecObj().getExternalModuleTable().getModuleNodes())) { for (OpDefNode d : n.getOpDefs()) if (d.getBody() != null) { if (EACH > 1) ask(m, d.getBody()); go(m, d.getBody()); } for (ThmOrAssumpDefNode d : n.getThmOrAssDefs()) if (d.getBody() != null) go(m, d.getBody()); }
+    for (ModuleNode n : Tool.modules(t.getSpecProcessor().getSpecObj().getExternalModuleTable().getModuleNodes())) { for (OpDefNode d : n.getOpDefs()) if (d.getBody() != null) { if (EACH > 1) ask(m, d.getBody()); if (!seen.contains(d.getBody())) ask(m, d); go(m, d.getBody()); } for (ThmOrAssumpDefNode d : n.getThmOrAssDefs()) if (d.getBody() != null) go(m, d.getBody()); }
   }
   void go(String m, SemanticNode e) {
     if (e == null || !seen.add(e)) return; if ((e instanceof ExprOrOpArgNode || e instanceof LevelNode) && met++ % EACH == 0) ask(m, e);
-    if (e instanceof LetInNode) for (OpDefNode d : ((LetInNode) e).getLets()) go(m, d.getBody()); if (e instanceof OpArgNode && ((OpArgNode) e).getOp() instanceof OpDefNode) go(m, ((OpDefNode) ((OpArgNode) e).getOp()).getBody());
+    if (e instanceof LetInNode) for (OpDefNode d : ((LetInNode) e).getLets()) { ask(m, d); go(m, d.getBody()); } if (e instanceof OpArgNode && ((OpArgNode) e).getOp() instanceof OpDefNode) go(m, ((OpDefNode) ((OpArgNode) e).getOp()).getBody());
     SemanticNode[] l = e.getChildren(); if (l != null) for (SemanticNode x : l) go(m, x);
   }
   /** A definition that SANY has given no body: nobody can ask for its level, TLC neither. */ static final int NONE = 9;
   static int level(Levels l, SemanticNode e) { try { return l.of(e, Context.Empty); } catch (NullPointerException x) { return NONE; } }
-  void ask(String m, SemanticNode e) {
-    asked++; int a = level(one, e), b = EACH > 1 ? a : level(new Levels(t, t.getId()), e), c = -1; slow.left = MOST;
+  static int level(Levels l, OpDefNode d) { try { return l.of(d); } catch (NullPointerException x) { return NONE; } }
+  void ask(String m, SemanticNode e) { ask(m, e, level(one, e), EACH > 1 ? -1 : level(new Levels(t, t.getId()), e)); }
+  /** The same question for a whole definition: then it's enough to look at what SANY has written down about it. */
+  void ask(String m, OpDefNode d) { ask(m, d.getBody(), level(one, d), EACH > 1 ? -1 : level(new Levels(t, t.getId()), d)); }
+  void ask(String m, SemanticNode e, int a, int b) {
+    asked++; if (b < 0) b = a; int c = -1; slow.left = MOST;
     try { c = slow.getLevelBoundAsWritten(e, Context.Empty, t.getId()); counts[Math.min(3, c)]++; } catch (Late x) { late++; } catch (NullPointerException x) { c = NONE; }
     if (a != b || c >= 0 && a != c) { differ++; if (differ < 20) System.out.println(m + ": " + a + ", " + b + " alone, " + (c < 0 ? "TLC too long" : "TLC " + c) + ": " + e.getLocation()); }
   }

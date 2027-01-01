@@ -270,6 +270,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
     }
     
     public final Map<ModuleNode, Map<OpDefOrDeclNode, Object>> getConstantDefns() {
+    	for (final Map<OpDefOrDeclNode, Object> m : constantDefns.values()) m.replaceAll((n, v) -> Later.now(v)); // sTLA+
     	return constantDefns;
     }
     
@@ -387,17 +388,18 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 		boolean evaluate = moduleNode == null || moduleNode.processConstantDefns();
 
         if (evaluate && opDef.getArity() == 0) {
-          Object realDef = symbolNodeValueLookupProvider.lookup(opDef, Context.Empty, false, toolId);
+          Object realDef = Later.glance(symbolNodeValueLookupProvider, opDef, toolId); // sTLA+: a module also has the definitions of those that it extends
           if (realDef instanceof OpDefNode) {
             opDef = (OpDefNode)realDef;
-            if (levels.of(opDef.getBody(), Context.Empty) == LevelConstants.ConstantLevel) { // sTLA+
+            if (levels.of(opDef) == LevelConstants.ConstantLevel) { // sTLA+
               try {
                 UniqueString opName = opDef.getName();
                 if (isVetoed(opName)) {
                 	continue DEFS;
                 }
                 // System.err.println(opName);
-                final Object val = evalConstantDefn(opDef.getBody());
+                final Later later = Later.of(opDef.getBody(), toolId); // sTLA+
+                final Object val = later != null ? later : evalConstantDefn(opDef.getBody());
                 opDef.setToolObject(toolId, val);
                 this.valued(opDef); // sTLA+
                 Object def = this.defns.get(opName);
@@ -2104,6 +2106,17 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
         return true;
     }
 
+    /**
+     * sTLA+: the same for the body of a definition. SANY has written down what stands in it (`Contents`), so nobody has to go through its nodes. A symbol that has a value and arguments is the only thing for which it matters where it stands: TLC doesn't look at its arguments then.
+     */
+    private final void processBody(final OpDefNode def, final Defns d) {
+        final tla2sany.semantic.Contents c = def.contents(); if (c != null) { for (final SymbolNode s : c.symbols) if (s.getArity() != 0 && d.get(s.getName()) != null) { this.processConstants(def.getBody(), d); return; } } else { this.processConstants(def.getBody(), d); return; }
+        for (final SymbolNode s : c.symbols) { final Object val = d.get(s.getName()); if (val != null) s.setToolObject(toolId, val); } for (final SymbolNode s : c.names) { final Object val = d.get(s.getName()); if (val != null) s.setToolObject(toolId, val); }
+        final SemanticNode[] plain = c.plain(); if (plain != null) { for (final SemanticNode e : plain) this.processConstants(e, d); c.value(toolId); }
+        for (final SymbolNode o : c.operators) if (o.getKind() == UserDefinedOpKind && this.processedDefs.add((OpDefNode) o)) this.processBody((OpDefNode) o, d);
+        for (final LetInNode l : c.lets) for (final OpDefNode e : l.getLets()) this.processBody(e, d);
+    }
+
     private final void processConstants(final SemanticNode expr, final Defns d)
     {
         switch (expr.getKind()) {
@@ -2117,10 +2130,10 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
                 if (def instanceof OpDefNode)
                 {
                 	this.processedDefs.add((OpDefNode) def);
-                    this.processConstants(((OpDefNode) def).getBody(), d);
+                    this.processBody((OpDefNode) def, d); // sTLA+
                 }
                 if (this.once == null || this.once.add(opDefs[i].getBody())) // sTLA+
-                this.processConstants(opDefs[i].getBody(), d);
+                this.processBody(opDefs[i], d);
             }
             // Process all the inner modules:
             ModuleNode[] imods = expr1.getInnerModules();
@@ -2177,7 +2190,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
             OpDefNode[] letDefs = expr1.getLets();
             for (int i = 0; i < letDefs.length; i++)
             {
-                this.processConstants(letDefs[i].getBody(), d);
+                this.processBody(letDefs[i], d); // sTLA+
             }
             this.processConstants(expr1.getBody(), d);
             return;
@@ -2251,7 +2264,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
             {   OpDefNode opdef = (OpDefNode) opArgNode ;
                 if (! processedDefs.contains(opdef)) {
                 	processedDefs.add(opdef) ;
-                	this.processConstants(opdef.getBody(), d);
+                	this.processBody(opdef, d); // sTLA+
                 }
             }
             return;

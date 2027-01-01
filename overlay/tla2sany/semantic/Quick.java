@@ -44,8 +44,8 @@ final class Quick implements ASTConstants, LevelConstants {
     // Once more for the same module: that is another round for SANY's own check, and the definitions of a recursive section can get a higher level there.
     if (m.quick != 0 || m.levelChecked > 0) { for (final OpDefNode d : m.opDefsInRecursiveSection) { d.quick = 0; d.def = null; } return false; }
     final Quick q = new Quick(); String why = null;
-    try { q.module(m); } catch (No e) { why = e.getMessage(); } catch (StackOverflowError e) { why = "too deep"; } catch (RuntimeException e) { if (CHECK) throw e; why = e.toString(); }
-    if (why != null) { for (int i = 0; i < q.many; i++) q.seen[i].quick = 0; for (final OpDefNode d : q.made) d.def = null; if (SAY) System.err.println("LEVELS " + m.getName() + ": " + why); return false; }
+    try { q.module(m); if (q.odd) for (final OpDefNode d : q.made) d.contents = null; } catch (No e) { why = e.getMessage(); } catch (StackOverflowError e) { why = "too deep"; } catch (RuntimeException e) { if (CHECK) throw e; why = e.toString(); }
+    if (why != null) { for (int i = 0; i < q.many; i++) q.seen[i].quick = 0; for (final OpDefNode d : q.made) { d.def = null; d.contents = null; } if (SAY) System.err.println("LEVELS " + m.getName() + ": " + why); return false; }
     m.quick = 1; synchronized (Quick.class) { pending.add(m); some = true; } if (watched) settle(); if (CHECK) { q.same(m); if (SAY) System.err.println("LEVELS " + m.getName() + ": ok"); } else if (pending.size() > MANY) settle(); return true;
   }
   /** SANY's own check has been through this module: whoever extends it has the same nodes, and nobody has to look at them again. */
@@ -112,7 +112,7 @@ final class Quick implements ASTConstants, LevelConstants {
     final Def q = d.def != null || d.levelChecked > 0 ? of(d) : null; if (q != null && (q.round >= itr || !d.inRecursiveSection && q.round > 0)) return;
     if (d.getKind() != UserDefinedOpKind || d.getBody() == null) throw new No("a definition of kind " + d.getKind()); final Def r = of(d); r.round = itr; final OpDefNode s = d.getSource(); if (s != d && s.recursiveSection != -1) throw new No("a copy of a definition in a recursive section");
     final FormalParamNode[] p = d.getParams(); final int n = p.length, low = n == 0 ? 0 : p[0].bit; if (low < 0 || low + n > 62) throw new No("a parameter without a bit"); for (int i = 1; i < n; i++) if (p[i].bit != low + i) throw new No("a parameter without a bit"); final long own = (1L << n) - 1 << low;
-    final long a0 = c0, a1 = c1, a2 = c2; final ArrayList<Call> before = calls; final boolean was = shared; c0 = c1 = c2 = 0; calls = new ArrayList<>(0); shared = false; final long mask = this.expr(d.getBody()); r.level = Math.max(r.level, lev); r.heavy |= (mask & own) >>> low;
+    final long a0 = c0, a1 = c1, a2 = c2; final ArrayList<Call> before = calls; final boolean was = shared; c0 = c1 = c2 = 0; calls = new ArrayList<>(0); shared = false; final int s0 = symbols, n0 = names, o0 = operators, l0 = lets, p0 = plains, m0 = mark; mark = ++marks; final long mask = this.expr(d.getBody()); d.contents = new Contents(s0 == symbols ? NOTHING : Arrays.copyOfRange(symbol, s0, symbols), n0 == names ? NOTHING : Arrays.copyOfRange(name, n0, names), o0 == operators ? NOTHING : Arrays.copyOfRange(operator, o0, operators), l0 == lets ? NO_LETS : Arrays.copyOfRange(let, l0, lets), Arrays.copyOfRange(plain, p0, plains)); symbols = s0; names = n0; operators = o0; lets = l0; plains = p0; mark = m0; r.level = Math.max(r.level, lev); r.heavy |= (mask & own) >>> low;
     for (int i = 0; i < n; i++) { final long b = 1L << low + i; r.max[i] = Math.min(r.max[i], (c0 & b) != 0 ? 0 : (c1 & b) != 0 ? 1 : (c2 & b) != 0 ? 2 : MaxLevel); }
     r.least = null; r.with = null; for (int i = 0; i < n; i++) if (p[i].getArity() > 0) { r.least = new int[n][]; r.with = new long[n][]; for (int k = 0; k < n; k++) { r.least[k] = new int[p[k].getArity()]; r.with[k] = new long[p[k].getArity()]; } break; }
     final ArrayList<Call> mine = calls; c0 &= ~own; c1 &= ~own; c2 &= ~own; r.c0 = c0; r.c1 = c1; r.c2 = c2; r.mask |= mask & ~own; r.calls = List.of(); r.shares |= shared; c0 = a0; c1 = a1; c2 = a2; calls = before; shared = was;
@@ -123,6 +123,17 @@ final class Quick implements ASTConstants, LevelConstants {
     }
     keep(d, r.level, r.mask); told(d, r);
   }
+
+  // What stands in the definition that is looked at (`Contents`). For each of these five kinds all definitions that aren't done yet have their part in one array.
+  private SymbolNode[] symbol = new SymbolNode[256], name = new SymbolNode[64], operator = new SymbolNode[16]; private LetInNode[] let = new LetInNode[16]; private SemanticNode[] plain = new SemanticNode[256]; private int symbols, names, operators, lets, plains;
+  private static final SymbolNode[] NOTHING = new SymbolNode[0]; private static final LetInNode[] NO_LETS = new LetInNode[0];
+  /** A number for each definition that is looked at, from one specification to the next. A symbol that has it stands in there already. Inside of a LET there is another one, so a symbol can be there twice, which makes no difference. */ private static int marks; private int mark;
+  /** Whether there is a number in the module that TLC has no value for. Then nothing is written down for the whole module: TLC has to go through the nodes, because it names the first one that it comes to. */ private boolean odd;
+  private void there(final SymbolNode o) {
+    if (o.there == mark) return; o.there = mark; if (o instanceof FormalParamNode && o.getArity() == 0) { if (names == name.length) name = Arrays.copyOf(name, 2 * names); name[names++] = o; return; }
+    if (symbols == symbol.length) symbol = Arrays.copyOf(symbol, 2 * symbols); symbol[symbols++] = o;
+  }
+  private void value(final SemanticNode e) { if (plains == plain.length) plain = Arrays.copyOf(plain, 2 * plains); plain[plains++] = e; }
 
   /** What a definition says about parameters from outside also holds here. */
   private void outer(final Def q) { shared |= q.shares; c0 |= q.c0; c1 |= q.c1; c2 |= q.c2; if (!q.calls.isEmpty()) for (final Call k : q.calls) call(k.op, k.at, k.in, k.level); }
@@ -135,13 +146,13 @@ final class Quick implements ASTConstants, LevelConstants {
   private long expr(final SemanticNode e) {
     switch (e.getKind()) {
       case OpApplKind: return appl((OpApplNode) e);
-      case NumeralKind: case StringKind: case DecimalKind: return keep((LevelNode) e, 0, 0);
+      case NumeralKind: odd |= ((NumeralNode) e).bigVal() != null; value(e); return keep((LevelNode) e, 0, 0); case StringKind: value(e); return keep((LevelNode) e, 0, 0); case DecimalKind: odd = true; return keep((LevelNode) e, 0, 0);
       case OpArgKind: {
-        final SymbolNode o = ((OpArgNode) e).getOp(); if (o instanceof OpDefNode) { final OpDefNode d = (OpDefNode) o; if (d.getKind() == BuiltInKind) return keep((LevelNode) e, d.level, 0); def(d); final Def q = of(d); outer(q); return keep((LevelNode) e, q.level, q.mask); }
+        final SymbolNode o = ((OpArgNode) e).getOp(); if (operators == operator.length) operator = Arrays.copyOf(operator, 2 * operators); operator[operators++] = o; if (o instanceof OpDefNode) { final OpDefNode d = (OpDefNode) o; if (d.getKind() == BuiltInKind) return keep((LevelNode) e, d.level, 0); def(d); final Def q = of(d); outer(q); return keep((LevelNode) e, q.level, q.mask); }
         if (o instanceof FormalParamNode) return keep((LevelNode) e, 0, bit(o)); if (o instanceof OpDeclNode) return keep((LevelNode) e, o.level, 0); throw new No("an argument that is a " + o.getClass().getSimpleName());
       }
       case LetInKind: {
-        final LetInNode l = (LetInNode) e; for (final SymbolNode s : l.opDefs) { if (!(s instanceof OpDefNode)) throw new No("a definition in a LET"); def((OpDefNode) s); }
+        final LetInNode l = (LetInNode) e; if (lets == let.length) let = Arrays.copyOf(let, 2 * lets); let[lets++] = l; for (final SymbolNode s : l.opDefs) { if (!(s instanceof OpDefNode)) throw new No("a definition in a LET"); def((OpDefNode) s); }
         final long mask = expr(l.getBody()); final int level = lev; for (final SymbolNode s : l.opDefs) outer(of((OpDefNode) s)); return keep(l, level, mask);
       }
       case AtNodeKind: {
@@ -152,7 +163,7 @@ final class Quick implements ASTConstants, LevelConstants {
   }
 
   private long appl(final OpApplNode a) {
-    if (a.closed()) return keep(a, 0, 0); final SymbolNode o = a.operator; final ExprOrOpArgNode[] l = a.operands; final int n = l.length, at = top; if ((top += n) > masks.length) { masks = Arrays.copyOf(masks, 2 * top); levels = Arrays.copyOf(levels, 2 * top); }
+    if (a.closed()) { value(a); return keep(a, 0, 0); } final SymbolNode o = a.operator; there(o); final ExprOrOpArgNode[] l = a.operands; final int n = l.length, at = top; if ((top += n) > masks.length) { masks = Arrays.copyOf(masks, 2 * top); levels = Arrays.copyOf(levels, 2 * top); }
     final OpDefNode d = o instanceof OpDefNode ? (OpDefNode) o : null; Def q = d == null ? null : d.def; if (d != null && d.getKind() == BuiltInKind) q = of(d); final boolean built = q != null && q.built; Except x = null; if (built && q.except) excepts.add(x = new Except(a)); int all = 0;
     for (int i = 0; i < n; i++) if (l[i] != null) { final long m = expr(l[i]); masks[at + i] = m; levels[at + i] = (byte) lev; all |= 1 << lev; if (x != null) { x.level = Math.max(x.level, lev); x.mask |= m; x.next = i + 1; } } else { masks[at + i] = 0; levels[at + i] = 0; if (x != null) x.next = i + 1; }
     if (x != null) excepts.remove(excepts.size() - 1); long mask = 0; int high = 0; boolean action = false; for (final ExprNode r : a.ranges) { mask |= expr(r); if (lev > ActionLevel) throw new No("a temporal bound"); action |= lev == ActionLevel; high = Math.max(high, lev); }
@@ -237,6 +248,18 @@ final class Quick implements ASTConstants, LevelConstants {
 
   // ---------------------------------------------------------------- for tests
 
+  /** What has been written down about a definition is what stands in it. */
+  private void contents(final ModuleNode m, final OpDefNode d) {
+    final Set<SemanticNode> s = Collections.newSetFromMap(new IdentityHashMap<>()), o = Collections.newSetFromMap(new IdentityHashMap<>()), l = Collections.newSetFromMap(new IdentityHashMap<>()), p = Collections.newSetFromMap(new IdentityHashMap<>()), q = Collections.newSetFromMap(new IdentityHashMap<>()); inside(d.getBody(), s, o, l, p, q);
+    final Contents c = d.contents; if (c == null) { if (!odd) throw new IllegalStateException("contents of " + m.getName() + "!" + d.getName() + " are missing"); return; } final SemanticNode[][] is = {c.symbols, c.operators, c.lets, c.plain(), c.names}; final List<Set<SemanticNode>> has = List.of(s, o, l, p, q);
+    for (int i = 0; i < 5; i++) { final Set<SemanticNode> x = Collections.newSetFromMap(new IdentityHashMap<>()); if (is[i] == null) throw new IllegalStateException("contents of " + d.getName() + ": " + i); x.addAll(Arrays.asList(is[i])); if (!x.equals(has.get(i)) || odd) throw new IllegalStateException("contents of " + m.getName() + "!" + d.getName() + ": " + (new String[] {"symbols", "operators", "lets", "values", "names"}[i]) + " " + x.size() + ", not " + has.get(i).size()); }
+  }
+  private static void inside(final SemanticNode e, final Set<SemanticNode> s, final Set<SemanticNode> o, final Set<SemanticNode> l, final Set<SemanticNode> p, final Set<SemanticNode> q) {
+    if (e == null) return; if (e instanceof LetInNode) { l.add(e); inside(((LetInNode) e).getBody(), s, o, l, p, q); return; } if (e instanceof OpArgNode) { o.add(((OpArgNode) e).getOp()); return; } if (e instanceof AtNode) return;
+    if (!(e instanceof OpApplNode)) { p.add(e); return; }
+    final OpApplNode a = (OpApplNode) e; if (a.closed()) { p.add(a); return; } final SymbolNode n = a.getOperator(); (n instanceof FormalParamNode && n.getArity() == 0 ? q : s).add(n); for (final ExprOrOpArgNode x : a.operands) inside(x, s, o, l, p, q); for (final ExprNode x : a.ranges) inside(x, s, o, l, p, q);
+  }
+
   private final IdentityHashMap<LevelNode, long[]> told = new IdentityHashMap<>(); private final IdentityHashMap<OpDefNode, Def> defs = new IdentityHashMap<>();
   private void told(final OpDefNode d, final Def q) { if (CHECK) defs.put(d, q); }
   /** SANY's own check says the same about this module. */
@@ -245,6 +268,7 @@ final class Quick implements ASTConstants, LevelConstants {
     settle(); walked.forEach((n, w) -> { final Set<SymbolNode> own = new HashSet<>(); for (final SymbolNode x : n.getLevelParams()) if (x instanceof FormalParamNode) own.add(x); if (!own.equals(w)) throw new IllegalStateException("levels of " + m.getName() + ": " + n.getLocation() + " " + w + " count, not " + own); });
     if (SAY) System.err.println("NAMES " + walked.size() + " of " + told.size());
     for (final Map.Entry<LevelNode, long[]> e : told.entrySet()) { final LevelNode n = e.getKey(); if (n instanceof AssumeNode) continue; long b = 0; for (final SymbolNode s : n.getLevelParams()) b |= bit(s); if (n.level != e.getValue()[0] || b != e.getValue()[1]) throw new IllegalStateException("levels of " + m.getName() + ": " + n.getLocation() + " " + Arrays.toString(e.getValue()) + ", not " + n.level + " and " + b); }
+    for (final OpDefNode d : defs.keySet()) contents(m, d);
     for (final Map.Entry<OpDefNode, Def> e : defs.entrySet()) { final OpDefNode d = e.getKey(); final Def q = e.getValue(), r = new Def(d); final int n = q.max.length; if (q.least == null) { q.least = new int[n][0]; q.with = new long[n][0]; } if (q.level != r.level || q.heavy != r.heavy || !Arrays.equals(q.max, r.max) || !Arrays.deepEquals(q.least, r.least) || !Arrays.deepEquals(q.with, r.with)) throw new IllegalStateException("levels of " + m.getName() + ": the definition of " + d.getName() + " says something else"); }
   }
 }
