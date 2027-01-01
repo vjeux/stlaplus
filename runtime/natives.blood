@@ -101,6 +101,7 @@ pub fn Array.create(c: Class, n: i32, vm: VM, mut th: Th) -> Object needs { Os }
     if id >= 16 && id < 32 { return Object { r: newArray(id - 15, n, vm, mut th)? } }
     Object { r: Arr.new(n, id, vm, mut th)?.r }
 }
+pub fn Arrays.like(a: Arr, n: i32, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } { Arr.new(n, vm.ld(a.r + 2), vm, mut th)? }
 pub fn Raw.length(a: Object, vm: VM) -> i32 fails { Ex } { arrayLen(a.r, 0, vm)? }
 
 // ---------------------------------------------------------------- copying
@@ -173,8 +174,28 @@ pub fn Native.grow(v: CharArr, n: i32, size: i32, vm: VM, mut th: Th) -> CharArr
     Str.null
 }
 
+/// Whether all of these bytes are below 128.
+@overflow(wrap) fn VM.ascii(vm: VM, b: u32, off: u32, n: u32) -> bool {
+    let i: u32 = 0
+    while i < n && ((off + i) & 3) != 0 { if vm.byteAt(b, off + i) < 0i8 { return false }; i += 1 }
+    while i + 4 <= n { if (vm.ld(b + 2 + ((off + i) >> 2)) & 0x80808080) != 0 { return false }; i += 4 }
+    while i < n { if vm.byteAt(b, off + i) < 0i8 { return false }; i += 1 }
+    true
+}
+/// Such bytes as the chars of a new array, which nobody else knows yet: two of them in each word.
+@overflow(wrap) fn VM.widen(vm: VM, b: u32, off: u32, r: u32, n: u32) {
+    let i: u32 = 0
+    while i + 2 <= n { vm.st(r + 2 + (i >> 1), vm.byteAt(b, off + i).to_u32() | (vm.byteAt(b, off + i + 1).to_u32() << 16)); i += 2 }
+    if i < n { vm.st(r + 2 + (i >> 1), vm.byteAt(b, off + i).to_u32()) }
+}
 /// Decodes UTF-8 the way Java does: a broken sequence gives one U+FFFD for each part that cannot go on.
 @overflow(wrap) pub fn Native.decode(b: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) -> CharArr needs { Os } fails { Ex } {
+    // Nearly all texts have only ASCII letters. Then it is known how long the result is.
+    if vm.ascii(b.r, off.to_u32(), n.to_u32()) {
+        let r = CharArr.new(n, vm, mut th)?
+        vm.widen(b.r, off.to_u32(), r.r, n.to_u32())
+        return r
+    }
     let out: Vec<u16> = Vec.with_capacity(n.to_u64())
     let i = off.to_u32()
     let end = i + n.to_u32()

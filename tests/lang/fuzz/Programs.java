@@ -4,7 +4,7 @@ import java.util.*;
 
 /**
  * Writes random Java programs that are full of side effects, to compare what the JVM makes of them with what the translator makes of them:
- * `java Programs.java DIR COUNT SEED`. DIR gets the classes R0, R1, ... and T, whose `main` runs them all and prints a line for each,
+ * `java Programs.java DIR COUNT SEED`; `Translated.java` does the rest. DIR gets the classes R0, R1, ... and T, whose `main` runs them all and prints a line for each,
  * or everything that happens in those whose numbers it gets.
  */
 public class Programs {
@@ -87,6 +87,8 @@ public class Programs {
   String arr(String t, int d) { return p(70) ? "s_" + code(t) + r(2) : paren(e(t, d - 1)); }
   static String paren(String s) { return "(" + s + ")"; }
   /** A value to keep. Strings are cut, so that they cannot double again and again. */
+  /** Something that goes into a text. An array has its hash code in there, which is longer or shorter in another Java, and the length of a text counts: `T.o` gives something else for it, and it still is an Object for the compiler. */
+  String said(String t, int d) { return t.equals("Object") ? "T.o(" + e(t, d) + ")" : e(t, d); }
   String kept(String t, int d) { String x = e(t, d); return !t.equals("String") || x.matches("[\\w.]+|\"[^\"]*\"|\\(\\(String\\) null\\)") ? x : "T.c(" + x + ")"; }
 
   static final String[] OPS = {"+", "-", "*", "&", "|", "^", "+", "-", "*", "/", "%"}, SHIFTS = {"<<", ">>", ">>>"}, CMP = {"<", "<=", ">", ">=", "==", "!="};
@@ -161,15 +163,17 @@ public class Programs {
         }
       case "String":
         switch (r(8)) {
-          case 0: { String o = pick(TYPES1); return "(" + place("String", d) + " += " + (o.equals("String") ? "T.c(" + e(o, d) + ")" : e(o, d)) + ")"; }
-          case 1: return "String.valueOf(" + e(pick("int", "long", "char", "boolean", "double", "float", "Object"), d) + ")";
+          case 0: { String o = pick(TYPES1); return "(" + place("String", d) + " += " + (o.equals("String") ? "T.c(" + e(o, d) + ")" : said(o, d)) + ")"; }
+          case 1: return "String.valueOf(" + said(pick("int", "long", "char", "boolean", "double", "float", "Object"), d) + ")";
           case 2: return paren(e("String", d)) + ".substring(" + index(d) + ")";
-          case 3: return pick("((String) " + e("Object", d) + ")", e("E", d) + ".name()", "p().text(" + e("int", d) + ", " + e("Object", d) + ")", "T.join(" + e("int", d) + ", " + e("String", d) + ", " + e("String", d) + ")", "T.join(" + e("int", d) + ")");
-          case 4: return "(" + e(pick(TYPES1), d) + " + " + e("String", d) + " + " + e(pick(TYPES1), d) + " + " + e(pick(TYPES1), d) + ")";
+          case 3: return pick("((String) " + e("Object", d) + ")", e("E", d) + ".name()", "p().text(" + e("int", d) + ", " + said("Object", d) + ")", "T.join(" + e("int", d) + ", " + e("String", d) + ", " + e("String", d) + ")", "T.join(" + e("int", d) + ")");
+          case 4: return "(" + said(pick(TYPES1), d) + " + " + e("String", d) + " + " + said(pick(TYPES1), d) + " + " + said(pick(TYPES1), d) + ")";
           case 5: return "(" + e("char", d) + " + " + e("int", d) + " + " + e("String", d) + " + " + e("char", d) + " + " + e("int", d) + ")";
-          default: return p(50) ? "(" + e("String", d) + " + " + e(pick(TYPES1), d) + ")" : "(" + e(pick(TYPES1), d) + " + " + e("String", d) + ")";
+          default: return p(50) ? "(" + e("String", d) + " + " + said(pick(TYPES1), d) + ")" : "(" + said(pick(TYPES1), d) + " + " + e("String", d) + ")";
         }
-      case "Object": { String o = pick("int", "long", "char", "byte", "short", "boolean", "double", "float", "String", "P", "E", "Integer", "int[]", "String[]", "P[]", "I"); return "((Object) " + paren(kept(o, d)) + ")"; }
+      case "Object": { String o = pick("int", "long", "char", "byte", "short", "boolean", "double", "float", "String", "P", "E", "Integer", "int[]", "String[]", "P[]", "I");
+        // Not a lambda: the name of its class is longer in one Java than in another, and the length of a text with it counts.
+        return "((Object) " + (o.equals("I") ? pick("p()", "new P(3, \"i\")", "T.t(new Q(" + e("int", d) + ", \"j\", 2L))") : paren(kept(o, d))) + ")"; }
       case "Integer":
         switch (r(4)) {
           case 0: return "Integer.valueOf(" + e("int", d) + ")";
@@ -246,7 +250,7 @@ public class Programs {
       case 3: case 4: { String t = pick(TYPES); line(place(t, 2) + " = " + kept(t, 3) + ";"); return; }
       case 5: { String t = pick("int", "long", "short", "byte", "char", "double", "float"); line(p(50) ? place(t, 2) + pick("++", "--") + ";" : place(t, 2) + " " + pick("+", "-", "*", "/", "%") + "= " + e(pick(NUM), 2) + ";"); return; }
       case 6: line("T.t(" + e(pick(TYPES), 3) + ");"); return;
-      case 7: line(p(50) ? place("String", 2) + " += " + (p(20) ? "T.c(" + e("String", 2) + ")" : e(pick("int", "Object", "char", "P", "double"), 2)) + ";" : "new P(" + e("int", 2) + ", " + e("String", 2) + ");"); return;
+      case 7: line(p(50) ? place("String", 2) + " += " + (p(20) ? "T.c(" + e("String", 2) + ")" : said(pick("int", "Object", "char", "P", "double"), 2)) + ";" : "new P(" + e("int", 2) + ", " + e("String", 2) + ");"); return;
       case 8: jump(); return;
       case 9: case 10: case 11:
         line("if (" + e("boolean", 3) + ") {");
@@ -496,7 +500,8 @@ public class Programs {
         static void log(String s) { n++; s = s.replaceAll("@[0-9a-f]+", "@").replaceAll("Lambda[/$0-9a-fx]*", "Lambda"); h = h * 1000003 + s.hashCode(); if (show) System.out.println(s.replace("\\n", "\\\\n")); }
         static boolean go() { return --fuel > 0; }
         static int zero() { return zero; }
-        static String c(String s) { return s == null || s.length() < 30 ? s : s.substring(0, 30); }
+        /** The hash code of an object can be longer or shorter in a text, and then the cut is at another place. */ static String c(String s) { if (s != null) s = s.replaceAll("@[0-9a-f]+", "@"); return s == null || s.length() < 30 ? s : s.substring(0, 30); }
+        static Object o(Object v) { return v != null && v.getClass().isArray() ? "array" : v; }
         static int two(int x, String y) { return t(x * 2 - (y == null ? 1 : y.length())); }
         static int sum(int... a) { int s = 0; for (int x : a) s = s * 31 + x; return s; }
         static String join(int n, String... s) { return n + Arrays.toString(s); }
@@ -526,6 +531,8 @@ public class Programs {
         static String text(Throwable t) {
           // Java's interpreter forgets the text for `chars[i]` when the code runs for the second time.
           String c = t.getClass().getName(), m = t instanceof ClassCastException || t instanceof NullPointerException && (t.getMessage() == null || t.getMessage().startsWith("Cannot load from char array")) ? "" : t.getMessage();
+          // javac writes the code of a `finally` twice, and a variable that it has added itself, as for a `switch` over strings, has another number there. The translator writes the one of the first.
+          if (m != null) m = m.replaceAll("<local[0-9]+>", "<local>");
           StringBuilder b = new StringBuilder(c.substring(c.lastIndexOf('.') + 1)).append(": ").append(m);
           for (Throwable s : t.getSuppressed()) b.append(" (").append(text(s)).append(')');
           if (t.getCause() != null && t.getCause() != t) b.append(" <- ").append(text(t.getCause()));
@@ -544,6 +551,28 @@ public class Programs {
           for (String s : a) w.add(Integer.parseInt(s));
       """;
 
+  /** What the random ones have seldom: code behind a loop whose body never ends, and a `finally` that always leaves, with something around it that catches: the Blood compiler once refused both. And a `finally` that jumps by itself, inside of a loop that it has to leave: once it only left that loop, and ran twice. */
+  static final String ENDS = """
+      public class Ends {
+        static int n;
+        static boolean go() { return ++n % 9 != 0; }
+        static int f(int k) { if (k > 0) throw new IllegalStateException("f" + k); return k; }
+        static double a(int k) { synchronized (Ends.class) { int i = 0; do { n += k; try { n++; if (true) { n += 2; throw new IllegalStateException("x" + n); } } finally { n += 5; } } while (go() && ++i < 2); } return n / 2.0; }
+        static double b(int k) { int i = 0; do { n += k; try { n++; if (true) { n += 2; throw new IllegalStateException("x" + n); } } finally { n += 5; } } while (go() && ++i < 2); return n / 2.0; }
+        static double c(int k) { try { int i = 0; do { n += k; if (true) throw new IllegalStateException("y" + n); } while (go() && ++i < 2); } catch (ArithmeticException e) { n = 7; } return n / 2.0; }
+        static double d(int k) { synchronized (Ends.class) { if (true) throw new IllegalStateException("z" + n); } return n / 2.0; }
+        static String e(int k) { String s = ""; L: { try { try { s += f(k); } catch (ArithmeticException x) { s += "A"; } finally { if (true) break L; s += "x"; } s += "y"; } catch (IllegalStateException x) { s += "I"; } s += "z"; } return s + n; }
+        static String g(int k) { String s = ""; L: { try { try { s += f(k); } finally { if (true) { s += f(k - 1); break L; } } } catch (IllegalStateException x) { s += x.getMessage(); } s += "z"; } return s; }
+        static int h(int k) { while (go()) { try { f(k); } finally { continue; } } return n; }
+        static int i(int k) { try { try { f(k); } finally { return 7; } } catch (RuntimeException x) { return 8; } }
+        /** A jump out of a loop or a `switch` inside of the `try`, and the `finally` jumps by itself: it leaves that loop as well. */
+        static String j(int k) { String s = ""; L: { try { switch (k) { case 0: break; case 1: break L; default: s += "d"; } s += "t"; } finally { s += "f"; if (k > 0) break L; s += "g"; } s += "z"; } return s; }
+        static String m(int k) { String s = ""; for (int i = 0; i < 3; i++) { try { for (int x = 0; x < 3; x++) { if (x == k) break; if (x == 1) continue; s += x; if (k == 2) return s + "r"; } s += "t"; } finally { s += "f"; if (i < 2) continue; s += "g"; } s += "z"; } return s; }
+        static String q(int k) { String s = ""; A: for (int i = 0; i < 2; i++) { B: for (int x = 0; x < 3; x++) { try { while (true) { s += x; if (x == k) continue A; if (x == 2) break B; break; } } finally { s += "f"; if (x == 0) continue B; if (i == 1) break A; } s += "z"; } s += "y"; } return s; }
+        static void run() { for (int i = 0; i < 33; i++) try { int k = i % 3; T.log("" + (i < 3 ? a(k) : i < 6 ? b(k) : i < 9 ? c(k) : i < 12 ? d(k) : i < 15 ? e(k) : i < 18 ? g(k) : i < 21 ? h(k) : i < 24 ? i(k) : i < 27 ? j(k) : i < 30 ? m(k) : q(k))); } catch (RuntimeException x) { T.log(i + " " + T.text(x) + " " + n); } }
+      }
+      """;
+
   public static void main(String[] a) throws IOException {
     Path dir = Paths.get(a[0]);
     int n = Integer.parseInt(a[1]);
@@ -551,10 +580,11 @@ public class Programs {
     Files.createDirectories(dir);
     StringBuilder main = new StringBuilder(T);
     for (int i = 0; i < n; i++) {
-      random = new Random(seed * 1000003 + i);
+      random = new Random((seed * 1000003L + i) * 0x9E3779B97F4A7C15L);
       Files.writeString(dir.resolve("R" + i + ".java"), new Programs("R" + i).text());
       main.append("    one(").append(i).append(", \"R").append(i).append("\", R").append(i).append("::run, w);\n");
     }
+    Files.writeString(dir.resolve("Ends.java"), ENDS); main.append("    one(").append(n).append(", \"Ends\", Ends::run, w);\n");
     Files.writeString(dir.resolve("T.java"), main.append("  }\n}\n").toString());
   }
 }

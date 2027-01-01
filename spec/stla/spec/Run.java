@@ -103,7 +103,7 @@ public final class Run {
     if (r == null) return r; r.worker = w;
     r.constrained = tool.getModelConstraints().length + tool.getActionConstraints().length > 0;
     // With temporal properties, the store can have the states. Outside of it all of them are up to TLC, which needs them for its graph.
-    if (live instanceof Live && ((Live) live).possible && all.isNoop() && TLCState.Empty instanceof TLCStateMut && r.done != null && (!((Live) live).keyed || r.keyed())) { r.live = (Live) live; r.host = w; r.alone = r.constrained; return r; }
+    if (live instanceof Live && ((Live) live).possible && silent(all) && TLCState.Empty instanceof TLCStateMut && r.done != null && (!((Live) live).keyed || r.keyed())) { r.live = (Live) live; r.host = w; r.alone = r.constrained; return r; }
     // Where the code does not make the fingerprints, TLC would look at the constraints of states that the code has made, with sorted values.
     if (!plain || tool.getViewSpec() != null || Keys.symmetric(tool) || !(TLCState.Empty instanceof TLCStateMut)) {
       // The store can: there, states with the same view, or up to symmetry, have the same key.
@@ -131,7 +131,7 @@ public final class Run {
   }
   /** TLC's check of temporal properties, or one that keeps the graph itself, see {@link Live}. That is for one worker, if nobody wants to see TLC's own graph or how often something is evaluated. */
   public static tlc2.tool.liveness.ILiveCheck live(tlc2.tool.liveness.LiveCheck c, ITool tool, tlc2.util.IStateWriter all) {
-    if (!ON || LIVE.equals("false") || tlc2.value.impl.Foreign.any || TLCGlobals.getNumWorkers() != 1 && !STORE || TLCGlobals.DFIDMax != -1 || c.getNumChecker() == 0 || TLCGlobals.Coverage.isEnabled() || !all.isNoop() || !(tool instanceof Tool) || ((Tool) tool).getMode() != Tool.Mode.MC || Large.is((Tool) tool) || Held.in((Tool) tool) || Unsorted.in((Tool) tool, false)) return c;
+    if (!ON || LIVE.equals("false") || tlc2.value.impl.Foreign.any || TLCGlobals.getNumWorkers() != 1 && !STORE || TLCGlobals.DFIDMax != -1 || c.getNumChecker() == 0 || TLCGlobals.Coverage.isEnabled() || !silent(all) || !(tool instanceof Tool) || ((Tool) tool).getMode() != Tool.Mode.MC || Large.is((Tool) tool) || Held.in((Tool) tool) || Unsorted.in((Tool) tool, false)) return c;
     if (Boolean.getBoolean("tlc2.tool.liveness.statistics") || Boolean.getBoolean("tlc2.tool.liveness.LiveCheck.debug")) return c;
     Live l = new Live(c, (Tool) tool); if (!l.possible) count("no store: " + l.why); return l.used() && (l.possible || TLCGlobals.getNumWorkers() == 1) ? l : c;
   }
@@ -292,11 +292,15 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   }
   /** `-Dstla.compile.exact=false`: an error is about the states that the code has made. */
   static final boolean EXACT = !"false".equals(System.getProperty("stla.compile.exact"));
+  /** Whether nobody is told of the states. Only TLC's own class counts for that: one of the user's (`-dump class,NAME`) can say that it does nothing, and TLC calls it for each state all the same. */
+  public static boolean silent(tlc2.util.IStateWriter w) { return w instanceof tlc2.util.NoopStateWriter; }
+  /** Whether TLC itself writes the states down. With a class of the user's, TLC does everything: that can print, keep the states, and say something else each time it is asked. So nobody asks it more often than TLC does. */
+  private static boolean own(tlc2.util.IStateWriter w) { return w.getClass() == tlc2.util.StateWriter.class || w.getClass() == tlc2.util.DotStateWriter.class; }
   /** Whether any code may be made. */
   static boolean can(Tool tool, tlc2.util.IStateWriter all) {
     String s = !ON ? "the compiler is off" : tlc2.value.impl.Foreign.any ? "a class of the user's own that extends a value" : (kind == ONE ? Engine.heap() : Engine.share()) < Engine.LEAST ? "too little memory" : tool.getActions().length > Engine.ACTIONS ? "too many actions" : TLCGlobals.setBound < Questions.LIMIT ? "a small -maxSetSize"
-        : all.isConstrained() ? "states outside of the constraints are written down" : TLCGlobals.Coverage.isEnabled() ? "coverage" : tool.getMode() != Tool.Mode.MC ? "no model checking" : Large.is(tool) ? "a large specification" : Held.in(tool) ? "a function or a filter with a body that somebody notices" : null;
-    if (s == null) return !Unsorted.in(tool, !all.isNoop()); if (Deopt.ON) Deopt.once("no code", "", "", s); return false;
+        : !silent(all) && !own(all) ? "a class of the user's writes the states" : all.isConstrained() ? "states outside of the constraints are written down" : TLCGlobals.Coverage.isEnabled() ? "coverage" : tool.getMode() != Tool.Mode.MC ? "no model checking" : Large.is(tool) ? "a large specification" : Held.in(tool) ? "a function or a filter with a body that somebody notices" : null;
+    if (s == null) return !Unsorted.in(tool, !silent(all)); if (Deopt.ON) Deopt.once("no code", "", "", s); return false;
   }
 
   /** The search, if it takes fingerprints instead of states. */

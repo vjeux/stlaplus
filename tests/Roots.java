@@ -783,6 +783,8 @@ public class Roots {
       } else fails();
       if (g.never) { s = null; return V.plain("?"); }
       if (gc) collect(true);
+      // From now on it stays: the object does, and before another array takes its place, `_put` registers it. The translator relies on that for the value of `o.f = a`.
+      if (fn.endsWith("_put") && replaced.contains(fn.substring(0, fn.length() - 3)) && k.args.get(0) instanceof Name) { Integer id = find(((Name) k.args.get(0)).s); if (id != null) s.v.put(id, V.fixed(s.v.get(id).type)); }
       if (fn.equals("alloc")) return V.plain("alloc");
       if (!isRef(g.ret)) return V.plain(g.ret);
       if (g.runtime || !g.tight) return V.fresh(g.ret);

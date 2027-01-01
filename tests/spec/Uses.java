@@ -119,7 +119,7 @@ public class Uses {
     Path d = Path.of(a[0]);
     Files.createDirectories(d);
     int seed = Integer.parseInt(a[1]), count = Integer.parseInt(a[2]);
-    for (int i = 0; i < count; i++) { r = new Random(seed * 1000003L + i); write(d, i); }
+    for (int i = 0; i < count; i++) { r = new Random((seed * 1000003L + i) * 0x9E3779B97F4A7C15L); write(d, i); }
     String java = ProcessHandle.current().info().command().get();
     ExecutorService x = Executors.newFixedThreadPool(Integer.getInteger("jobs", 8));
     List<Future<String[]>> f = new ArrayList<>();

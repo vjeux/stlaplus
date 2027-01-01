@@ -136,38 +136,59 @@ public final class Reflection {
     Class<?> c = type(d.substring(1));
     return Array.newInstance(c, 0).getClass();
   }
-  private static Class<?>[] types(String s) {
-    if (s.equals("-")) return new Class<?>[0];
-    String[] a = s.split(",");
-    Class<?>[] r = new Class<?>[a.length];
-    for (int i = 0; i < r.length; i++) r[i] = a[i].charAt(0) == '[' ? array(a[i]) : type(a[i]);
-    return r;
+  /** The classes of the program for names as in `type`, once somebody has asked for them: most methods of a module have the same few. */
+  private static final Map<String, Class<?>> TYPES = new HashMap<>();
+  private static Class<?> known(String d) {
+    Class<?> c; synchronized (TYPES) { c = TYPES.get(d); } if (c != null) return c;
+    // Without the lock: to load a class can take others, and who has those can come here.
+    c = d.charAt(0) == '[' ? array(d) : type(d); if (c.user == null) synchronized (TYPES) { TYPES.put(d, c); } return c;
   }
-  static List<String[]> members(Class<?> c, String kind) {
-    List<String[]> l = new ArrayList<>();
-    if (c.isArray() || c.isPrimitive() || c.user != null) return l;
-    String[][] all = c.members;
-    if (all == null) {
-      String[] s = describe(c.id()).split("\n");
-      all = new String[s.length][];
-      for (int i = 0; i < s.length; i++) all[i] = s[i].split(" ");
-      c.members = all;
+
+  /** Goes through the lines of `describe` and their words, which have one blank between them. So whoever wants one field of a class does not need the words of all its methods. */
+  private static final class Lines {
+    private final String s; private int at, end, next;
+    Lines(Class<?> c) { if (c.isArray() || c.isPrimitive() || c.user != null) { s = ""; return; } String t = c.members; if (t == null) c.members = t = describe(c.id()); s = t; }
+    /** The next line of this kind, and its first word behind that. False if there is none. */
+    boolean next(char kind) {
+      while (next < s.length()) { at = next + 2; end = s.indexOf('\n', next); char c = s.charAt(next); next = end + 1; if (c == kind) return true; }
+      return false;
     }
-    // Nobody changes the words. A class without members has one line, which is empty.
-    for (String[] m : all) if (m[0].startsWith(kind)) l.add(m);
-    return l;
+    private int until(char c) { int k = at; while (k < end && s.charAt(k) != c) k++; return k; }
+    /** Whether the next word is this one. It goes on behind it in any case. */
+    boolean is(String w) { int k = until(' '), from = at; at = k + 1; return k - from == w.length() && s.startsWith(w, from); }
+    String word() { int k = until(' '), from = at; at = k + 1; return k - from == 1 && s.charAt(from) == '-' ? "-" : s.substring(from, k); }
+    void skip() { at = until(' ') + 1; }
+    int number() { boolean minus = s.charAt(at) == '-'; if (minus) at++; int n = 0; for (; at < end && s.charAt(at) != ' '; at++) n = n * 10 + s.charAt(at) - '0'; at++; return minus ? -n : n; }
+    Class<?> type() { return known(word()); }
+    /** Types with commas between them; `-` for none. */
+    Class<?>[] types() {
+      int z = until(' '); if (z - at == 1 && s.charAt(at) == '-') { at = z + 1; return new Class<?>[0]; } int n = 1; for (int k = at; k < z; k++) if (s.charAt(k) == ',') n++;
+      Class<?>[] r = new Class<?>[n]; for (int i = 0; i < n; i++) { int k = at; while (k < z && s.charAt(k) != ',') k++; r[i] = known(s.substring(at, k)); at = k + 1; } return r;
+    }
   }
-  static Method[] methods(Class<?> c) {
-    if (c.user != null) return Calls.methods(c.user);
-    List<Method> l = new ArrayList<>();
-    for (String[] m : members(c, "M")) l.add(new Method(c, Integer.parseInt(m[1]), m[2], Integer.parseInt(m[3]), types(m[4]), types(m[5])[0], m[6], m[8]));
+  /** All words of each line of this kind; for an empty text all lines. */
+  static List<String[]> members(Class<?> c, String kind) {
+    List<String[]> l = new ArrayList<>(); if (c.isArray() || c.isPrimitive() || c.user != null) return l;
+    // A class without members has one line, which is empty.
+    for (String s : describe(c.id()).split("\n")) if (s.startsWith(kind)) l.add(s.split(" ")); return l;
+  }
+  static Method[] methods(Class<?> c) { return methods(c, null); }
+  /** Those with this name, or all of them if it is null. */
+  static Method[] methods(Class<?> c, String only) {
+    List<Method> l = new ArrayList<>(); if (c.user != null) { for (Method m : Calls.methods(c.user)) if (only == null || only.equals(m.getName())) l.add(m); return l.toArray(new Method[0]); }
+    for (Lines w = new Lines(c); w.next('M'); ) {
+      int number = w.number(); String name = only; if (only == null) name = w.word(); else if (!w.is(only)) continue;
+      int mods = w.number(); Class<?>[] types = w.types(); Class<?> result = w.type(); String notes = w.word(); w.skip(); l.add(new Method(c, number, name, mods, types, result, notes, w.word()));
+    }
     return l.toArray(new Method[0]);
   }
   /** The public methods of a class with those that it inherits. Where two have the same name and types, the one further down counts. */
-  static Method[] publicMethods(Class<?> c) {
+  static Method[] publicMethods(Class<?> c) { return publicMethods(c, null); }
+  /** Those with this name, or all of them if it is null. */
+  static Method[] publicMethods(Class<?> c, String only) {
     Map<String, Method> l = new LinkedHashMap<>();
-    for (Class<?> k = c; k != null; k = k.getSuperclass()) for (Method m : methods(k)) if (Modifier.isPublic(m.getModifiers())) l.putIfAbsent(m.getName() + list(m.getParameterTypes()) + m.getReturnType().getName(), m);
-    for (Class<?> i : c.allInterfaces()) for (Method m : methods(i)) if (Modifier.isPublic(m.getModifiers()) && !Modifier.isStatic(m.getModifiers())) {
+    for (Class<?> k = c; k != null; k = k.getSuperclass()) for (Method m : methods(k, only)) if (Modifier.isPublic(m.getModifiers())) l.putIfAbsent(m.getName() + list(m.getParameterTypes()) + m.getReturnType().getName(), m);
+    for (Class<?> i : c.allInterfaces()) for (Method m : methods(i, only)) if (Modifier.isPublic(m.getModifiers()) && !Modifier.isStatic(m.getModifiers())) {
       String key = m.getName() + list(m.getParameterTypes()) + m.getReturnType().getName();
       Method o = l.get(key);
       if (o == null || o.getDeclaringClass().isInterface() && o.getDeclaringClass().isAssignableFrom(i)) l.put(key, m);
@@ -189,7 +210,7 @@ public final class Reflection {
     for (Constructor<?> k : constructors(c)) if (Arrays.equals(k.getParameterTypes(), types) && (!open || Modifier.isPublic(k.getModifiers()))) return (Constructor<T>) k;
     throw new NoSuchMethodException(c.getName() + ".<init>" + list(types));
   }
-  static Constructor<?>[] constructors(Class<?> c) { if (c.user != null) return Calls.constructors(c.user).toArray(new Constructor<?>[0]); List<Constructor<?>> l = new ArrayList<>(); for (String[] m : members(c, "C")) l.add(new Constructor<>(c, Integer.parseInt(m[1]), Integer.parseInt(m[3]), types(m[4]), m[6], m[8])); return l.toArray(new Constructor<?>[0]); }
+  static Constructor<?>[] constructors(Class<?> c) { if (c.user != null) return Calls.constructors(c.user).toArray(new Constructor<?>[0]); List<Constructor<?>> l = new ArrayList<>(); for (Lines w = new Lines(c); w.next('C'); ) { int number = w.number(); w.skip(); int mods = w.number(); Class<?>[] types = w.types(); w.skip(); String notes = w.word(); w.skip(); l.add(new Constructor<>(c, number, mods, types, notes, w.word())); } return l.toArray(new Constructor<?>[0]); }
   /** The public fields of a class, of its interfaces and of the classes above it, in the order in which Java looks for a name. */
   static List<Field> publicFields(Class<?> c) {
     List<Field> l = new ArrayList<>();
@@ -201,21 +222,22 @@ public final class Reflection {
   /** The first of them with this name, or null. */
   static Field publicField(Class<?> c, String name) {
     if (c.user != null) { for (Field f : Calls.fields(c.user)) if (f.getName().equals(name) && Modifier.isPublic(f.getModifiers())) return f; }
-    else for (String[] m : members(c, "F")) if (m[2].equals(name) && Modifier.isPublic(Integer.parseInt(m[3]))) return field(c, m);
+    else for (Lines w = new Lines(c); w.next('F'); ) { int number = w.number(); if (!w.is(name)) continue; int mods = w.number(); if (Modifier.isPublic(mods)) return field(c, number, name, mods, w); }
     if (!c.isArray()) for (Class<?> i : c.getInterfaces()) { Field f = publicField(i, name); if (f != null) return f; }
     return c.getSuperclass() == null ? null : publicField(c.getSuperclass(), name);
   }
-  private static Field field(Class<?> c, String[] m) { return new Field(c, Integer.parseInt(m[1]), m[2], Integer.parseInt(m[3]), types(m[5])[0], m[6]); }
+  /** The rest of its line. */
+  private static Field field(Class<?> c, int number, String name, int mods, Lines w) { w.skip(); Class<?> t = w.type(); return new Field(c, number, name, mods, t, w.word()); }
   static Field[] fields(Class<?> c) {
     if (c.user != null) return Calls.fields(c.user);
     List<Field> l = new ArrayList<>();
-    for (String[] m : members(c, "F")) l.add(field(c, m));
+    for (Lines w = new Lines(c); w.next('F'); ) { int number = w.number(); String name = w.word(); l.add(field(c, number, name, w.number(), w)); }
     return l.toArray(new Field[0]);
   }
   @Fx("gc") private static native String serial(int id);
   /** What serialization needs to know about a class, see java.io.ObjectStreamClass. */
   public static String serial(Class<?> c) { return c.user != null ? Calls.serial(c.user) : serial(c.id()); }
-  static List<Annotation> annotationsOf(Class<?> c) { if (c.user != null) return c.user.file == null ? new ArrayList<>() : annotations(c.user.file.notes(c.user.notes)); for (String[] m : members(c, "A")) return annotations(m[1]); return new ArrayList<>(); }
+  static List<Annotation> annotationsOf(Class<?> c) { if (c.user != null) return c.user.file == null ? new ArrayList<>() : annotations(c.user.file.notes(c.user.notes)); Lines w = new Lines(c); return w.next('A') ? annotations(w.word()) : new ArrayList<>(); }
   public static Object invoke(int member, Object self, Object[] args) throws InvocationTargetException { try { return any(member, self, args); } catch (Throwable t) { throw new InvocationTargetException(t); } }
   /** An object for serialization: only the constructor of the first class above that is not serializable runs. Null if there is none that may. */
   public static Object fresh(Class<?> c, int start) {

@@ -24,6 +24,7 @@ public final class Answers {
   /** How many parts somebody compares, or looks at if a value can still change. */ private static final int PARTS = 64;
   private static final class Answer { Expr body; Value a, b, c, v; int hash, control, then, cost; long was; UniqueString[] names; Value[] values; }
   /** The collector can empty it whenever something is made: whoever takes an answer out keeps it in a local variable. */ private final Answer[] all = new Answer[1 << BITS]; private final Thread of; private Answers(final Thread t) { of = t; }
+  /** The number of the question whose answer has this place. So whoever finds another one there doesn't have to look at the answer, which can lie anywhere in the memory. */ private final int[] at = new int[1 << BITS];
   private static Answers made(final Thread t) { final Answers x = new Answers(t); return stla.Memory.soft(x.all) ? x : null; }
 
   /** The question: a number for all of it, how many parts may still come, and for each value with parts that somebody has gone through whether it is finished (1), a record that nobody has sorted (2), or something else (3): two bits for each. With the same parts, that says which ones can still change. `open`: these records, `opens` of them. */
@@ -78,9 +79,10 @@ public final class Answers {
   @Apart private Value asked(final Tool t, final Calls.Site s, final Context c, final Moment m) {
     Value a = null, b = null, d = null; final int n = s.formals.length, at = s.asked; if ((a = c.near(s.p1)) == null || n > 1 && (b = c.near(s.p2)) == null || n > 2 && (d = c.near(s.p3)) == null) { this.counts(at, -1); return t.go(s.body, c, m); }
     this.left = PARTS; this.opens = 0; this.codes = 0; this.hash = at ^ m.control << 24; if (!this.ask(a) || n > 1 && !this.ask(b) || n > 2 && !this.ask(d)) { for (int i = 0; i < this.opens; i++) this.open[i] = null; this.counts(at, -MISSED); return t.go(s.body, c, m); }
-    int h = this.hash; h ^= h >>> 15; h *= MIX; h ^= h >>> 13; final long was = this.codes; final int opens = this.opens; Answer k = this.all[h & MASK];
+    int h = this.hash; h ^= h >>> 15; h *= MIX; h ^= h >>> 13; final long was = this.codes; final int opens = this.opens; final Answer k = this.at[h & MASK] == h ? this.all[h & MASK] : null;
     if (k != null && k.hash == h && k.body == s.body && k.control == m.control && k.was == was) {
       this.may[0] = PARTS; if (Itself.same(k.a, a, this.may) && Itself.same(k.b, b, this.may) && Itself.same(k.c, d, this.may) && (k.then == 0 || apart(this.open, opens)) && t.costs(k.cost)) {
+        if (k.a != a) k.a = a; if (k.b != b) k.b = b; if (k.c != d) k.c = d; // the next one who asks has these objects sooner than the ones from before
         if (CHECK) return this.checks(t, s, c, m, k, opens); for (int i = 0; i < opens; i++) { if ((k.then & 1 << i) != 0) this.open[i].normalize(); this.open[i] = null; } this.counts(at, k.cost < 0 ? 16 : Math.min(k.cost, 1024) - FOUND); return k.names != null ? new RecordValue(k.names, k.values, false, m.cm) : k.v;
       }
     }
@@ -100,6 +102,6 @@ public final class Answers {
     }
     int then = 0; if (open != null) { for (int i = 0; i < open.length; i++) if (open[i].isNormalized()) then |= 1 << i; if (then != 0 && (!t.only || !apart(open, open.length))) return v; }
     Answer k = this.all[h & MASK]; if (k == null) this.all[h & MASK] = k = new Answer(); final int n = s.formals.length; k.body = s.body; k.a = c.near(s.p1); k.b = n > 1 ? c.near(s.p2) : null; k.c = n > 2 ? c.near(s.p3) : null; k.v = names == null ? v : null; k.names = names; k.values = values;
-    k.hash = h; k.control = m.control; k.was = was; k.then = then; k.cost = cost < 0 || cost > 1 << 29 ? -1 : (int) cost; return v;
+    this.at[h & MASK] = k.hash = h; k.control = m.control; k.was = was; k.then = then; k.cost = cost < 0 || cost > 1 << 29 ? -1 : (int) cost; return v;
   }
 }

@@ -183,6 +183,12 @@ The first six have one cause: something that was true at one place of the code w
 
 **Changed in 1.45.0, two things in the inside:** there is only one evaluator again, TLC's own, see "Changed in TLC's own evaluator" above. And most collections of the memory leave out what is old, see "Memory".
 
+**Repaired in 1.50.0, wrong from 1.45.0 to 1.49.0: with several workers, TLC's evaluator could be many times slower.** For a field of a record that nobody has sorted yet it asked how many workers there are, and that question took a lock that all of them share (`TLCGlobals.getNumWorkers`, `synchronized static` in TLC). The more workers, the longer all of them waited. Now the number is read without a lock: whoever asks gets one number, and the last one that somebody has set, as before. Only time was wrong, no result. A second one came with 1.49.0: to look for a kept answer copied an array, and the library asked that array for its class, which took a lock, too (`Native.arrayClass`). It only mattered with more than 16 workers. Neither showed in our measurements, because all specifications that need TLC's evaluator were only measured with one worker.
+
+**Changed in 1.50.0, the program asks the system for its threads itself** (see "Threads" below). If the system gives no more, `Thread.start` ends with an OutOfMemoryError as in Java. Until now such a run could stand still for ever: with 200 workers and at most 250 threads for the user, 1.49.0 didn't come to an end.
+
+**Changed in 1.50.0, large pages:** with `-XX:-UseTransparentHugePages` the program doesn't ask for them, and says for its own memory that it wants none, so it has none on any system. In Java the option only means that the program doesn't ask. Programs that it starts get the system's setting, as in Java. Near the limit of a container that can decide whether a run gets through: one that needs 200 MB with small pages needs 215 with large ones. And what every run uses in front of the objects shares one page of 2 MB now.
+
 **Changed in 1.49.0, definitions keep their last answers:** a definition with one to three arguments that depends on nothing else keeps what it gave for its last ones (`Answers`). In specifications that a program has made from TypeScript, TLC works a third of all expressions out in calls that were there before with the same arguments. Nobody can notice the difference: only where nothing in the specification can be noticed, for values that can't change any more, and with the count of expressions that the work would have taken. `spec/WHY.md` has each of these rules and the model that shows it. `-Dstla.answers=check` works each answer out all the same and compares it.
 
 **Changed in 1.49.0, constant data in a specification is one node:** tuples, sets and records with nothing but plain values in them were a tree of operator applications, as in SANY, and each number in it was an object. Now such a tree is made only for whoever asks for it (`Pieces`). Specifications from TypeScript have most of their text in such data.
@@ -419,7 +425,7 @@ For temporal properties and fairness TLC keeps a behavior graph on the disk: eac
 
 ## What a short run costs
 
-A model with a few states takes 9 ms of processor time, half of it in the system. 2.6 ms go to loading the program and to starting threads, 2.6 to reading and parsing seven standard modules, 1.8 to what SANY then finds out about them, and the rest to TLC. The seven modules are always read, because TLC looks at
+A model with a few states takes 7 ms of processor time, nearly half of it in the system. 2 ms go to loading the program and to starting threads, 2.6 to reading and parsing seven standard modules, 1.8 to what SANY then finds out about them, and the rest to TLC. The seven modules are always read, because TLC looks at
 each specification through `_TLCTrace`. This is what the port leaves out:
 
 - **TLC's set of fingerprints gets nothing before there are 16,384 of them** (`Handful`). It has a quarter of the heap, and each fingerprint has its place anywhere in there. Where the system gives memory in pages of 2 MB, 400 states touch 32 of these, and to clear them took 4 ms. Mostly `Store` takes the states over before that. With several workers TLC's set is asked from the first state on: the small table has one lock, and that changed how often a run ended with each of two errors that it can have.
@@ -442,7 +448,7 @@ With `-debugger`, TLC makes a frame for each expression that it works out, wheth
 
 ## Threads
 
-Each Java thread is a thread of the system, or a worker of the page in a browser. What differs is in `runtime/native/` and `web/runtime/`. Monitors, `wait` and `notify` live in the word before each object and in 64 wait queues (`runtime/thread.blood`). Loops that wait for other threads ask the collector now and then whether it wants them to stop.
+Each Java thread is a thread of the system, or a worker of the page in a browser. What differs is in `runtime/native/` and `web/runtime/`. The program asks the system for its threads itself (`stla_fork` in `memory.c`): Blood's own ones are for tasks, and their library reads files about the limits and the load of the machine, 1 ms for each run. A thread of the system keeps its place in the table (`T_THERE`). When its Java thread has ended, it waits for the next one with that place. If the system gives no more, `Thread.start` says so with Java's error. Monitors, `wait` and `notify` live in the word before each object and in 64 wait queues (`runtime/thread.blood`). Loops that wait for other threads ask the collector now and then whether it wants them to stop.
 
 ## Classes of users
 

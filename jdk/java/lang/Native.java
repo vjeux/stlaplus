@@ -164,7 +164,9 @@ private static void main(Class<?> c, String[] args) throws Throwable {
     String t = from < 0 ? "source index " + from + " out of bounds for " + of(s, la) : to < 0 ? "destination index " + to + " out of bounds for " + of(d, lb) : n < 0 ? "length " + n + " is negative"
         : (long) from + n > la ? "last source index " + ((long) from + n) + " out of bounds for " + of(s, la) : (long) to + n > lb ? "last destination index " + ((long) to + n) + " out of bounds for " + of(d, lb) : null;
     if (t != null) return new ArrayIndexOutOfBoundsException("arraycopy: " + t);
-    return new ArrayStoreException("arraycopy: element type mismatch: can not cast one of the elements of " + x.getComponentType().getTypeName() + "[]" + " to the type of the destination array, " + y.getComponentType().getName());
+    // If nothing that is made for the second one is ever made for the first one, Java doesn't look at the elements.
+    if (!x.getComponentType().isAssignableFrom(y.getComponentType())) return new ArrayStoreException("arraycopy: type mismatch: can not copy " + x.getComponentType().getName() + "[] into " + y.getComponentType().getName() + "[]");
+    return new ArrayStoreException("arraycopy: element type mismatch: can not cast one of the elements of " + x.getComponentType().getName() + "[]" + " to the type of the destination array, " + y.getComponentType().getName());
   }
   private static String array(Class<?> c) { return c.getComponentType().isPrimitive() ? c.getComponentType().getName() + "[]" : "object array[]"; }
   private static String of(String s, int n) { return s.substring(0, s.length() - 1) + n + "]"; }
@@ -175,13 +177,21 @@ private static void main(Class<?> c, String[] args) throws Throwable {
   static Throwable absent(String name) { return new NoClassDefFoundError(name); }
   static Throwable badClass(int cls) { synchronized (FAILED) { return new NoClassDefFoundError("Could not initialize class " + className(cls), new ExceptionInInitializerError(FAILED.get(cls))); } }
 
-  private static final HashMap<Integer, Class<?>> ARRAYS = new HashMap<>();
+  /**
+   * The classes of arrays, each at the first free place from the one on that belongs to its elements. Nobody ever changes a table that others can see: whoever needs one more class makes a new table. So to look for a class takes no lock. Threads ask for the same few classes again and again,
+   * with each `getClass()` of an array, and with a lock all of them would wait for each other.
+   */
+  private static volatile Class<?>[] arrays = new Class<?>[64];
+  private static final Object ARRAYS = new Object();
+  private static int place(Class<?>[] l, int elem) { int i = (elem * 0x9E3779B1 >>> 8) & l.length - 1; for (Class<?> c; (c = l[i]) != null && c.number() != elem; ) i = i + 1 & l.length - 1; return i; }
   /** The class of arrays with these elements. */
   static Class<?> arrayClass(int elem) {
+    Class<?>[] l = arrays; Class<?> c = l[place(l, elem)]; if (c != null) return c;
     synchronized (ARRAYS) {
-      Class<?> c = ARRAYS.get(elem);
-      if (c == null) ARRAYS.put(elem, c = new Class<>(elem));
-      return c;
+      l = arrays; if ((c = l[place(l, elem)]) != null) return c;
+      int n = 1; for (Class<?> x : l) if (x != null) n++;
+      Class<?>[] r = new Class<?>[2 * n > l.length ? 2 * l.length : l.length]; for (Class<?> x : l) if (x != null) r[place(r, x.number())] = x;
+      r[place(r, elem)] = c = new Class<>(elem); arrays = r; return c;
     }
   }
 

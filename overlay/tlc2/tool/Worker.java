@@ -85,7 +85,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		this.allStateWriter = this.tlc.allStateWriter;
 		this.live = this.tlc.liveCheck instanceof stla.spec.Live ? (stla.spec.Live) this.tlc.liveCheck : null;
 		// Without temporal properties and a dump of the states, only tests that can be compiled look at a next state.
-		this.compiled = stla.spec.Run.of(this.tool, this.allStateWriter, this, !this.checkLiveness && this.allStateWriter.isNoop(), this.tlc.liveCheck, this.squeue);
+		this.compiled = stla.spec.Run.of(this.tool, this.allStateWriter, this, !this.checkLiveness && stla.spec.Run.silent(this.allStateWriter), this.tlc.liveCheck, this.squeue);
 		this.turns = stla.spec.Turns.of(this.squeue, this.tool);
 		if (this.turns != null && this.checkLiveness) { this.turns.of(this.tlc.liveCheck); }
 		this.outDegree = new FixedSizedBucketStatistics(this.getName(), 32); // maximum outdegree of 32 appears sufficient for now.
@@ -595,7 +595,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	// sTLA+: an error on the states that TLC would have, see `stla.spec.Exact`. As in TLC, whoever fails first reports it, and the others go on until then. With `-continue`, something that is violated has often been reported before, and the error that ends the run comes after it.
 	private stla.spec.Exact again(final TLCState curState, final TLCState succState, final Throwable e, final int what) throws IOException {
 		if (this.tlc.errState != null && !TLCGlobals.continuation) { return null; }
-		return stla.spec.Run.exact(this.compiled, this.tool, !this.allStateWriter.isNoop(), this.tlc.trace, this.squeue, (w, place) -> ((Worker) this.tlc.workers[w]).step(place), curState, succState, e, what, this.multiplier);
+		return stla.spec.Run.exact(this.compiled, this.tool, !stla.spec.Run.silent(this.allStateWriter), this.tlc.trace, this.squeue, (w, place) -> ((Worker) this.tlc.workers[w]).step(place), curState, succState, e, what, this.multiplier);
 	}
 	/** Reports an error of the next states or of a constraint. False if it has to stay as it is. */
 	private boolean exact(final TLCState curState, final TLCState succState, final Throwable e) throws Throwable {

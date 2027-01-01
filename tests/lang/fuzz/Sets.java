@@ -40,7 +40,7 @@ public class Sets {
   public static void main(String[] a) throws Exception {
     long seed = Long.parseLong(a[0]); int rounds = Integer.parseInt(a[1]);
     for (int n = 0; n < rounds; n++) {
-      Random r = new Random(seed * 1000003 + n); h = 0; asked = 0; List<Set<Object>> sets = new ArrayList<>(); List<Iterator<Object>> its = new ArrayList<>(); for (int i = 0; i < 4; i++) { sets.add(new HashSet<>()); its.add(sets.get(i).iterator()); }
+      Random r = new Random((seed * 1000003L + n) * 0x9E3779B97F4A7C15L); h = 0; asked = 0; List<Set<Object>> sets = new ArrayList<>(); List<Iterator<Object>> its = new ArrayList<>(); for (int i = 0; i < 4; i++) { sets.add(new HashSet<>()); its.add(sets.get(i).iterator()); }
       for (int i = 0; i < 60; i++) { try { step(r, sets, its); } catch (ConcurrentModificationException | NoSuchElementException | IllegalStateException e) { say(e.getClass()); say(e.getMessage()); } say(asked); }
       System.out.println(n + " " + h + " " + sets);
     }

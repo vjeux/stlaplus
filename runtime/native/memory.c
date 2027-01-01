@@ -8,7 +8,7 @@
 #include <xmmintrin.h>
 #endif
 
-enum { PAGE = 65536 }; // at least a page, on all machines
+enum { PAGE = 65536, ALIGN = 1 << 21 }; // at least a page, on all machines; a large page
 /// The heap: addresses for more than the program uses, and memory for a part of them.
 static char *heap;
 static size_t whole;
@@ -16,7 +16,6 @@ static size_t whole;
 typedef struct { void *at; size_t n; } View;
 
 #if !defined(_WIN32)
-#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -32,9 +31,8 @@ extern int stla_linux_signal(int s), stla_own_signal(int s); // system.c
 /// A block of addresses. The system gives memory for a part of it when that is used first, and does not compare its size with the
 /// memory that there is: without this, Linux refuses blocks as large as the machine's memory if there is no swap space.
 static char *block(size_t bytes, int access) {
-  char *p = mmap(0, bytes + PAGE, access, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-  if (p == MAP_FAILED || mprotect(p, PAGE, PROT_READ | PROT_WRITE)) return 0;
-  return p + PAGE;
+  char *p = mmap(0, bytes, access, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  return p == MAP_FAILED ? 0 : p;
 }
 
 /// Takes the memory of a part away, but not its addresses.
@@ -50,8 +48,21 @@ static void forget(char *p, size_t bytes) {
 // The heap's array has room for any index that the program can compute, so that no access needs a check, and gets memory only for the part that is used. The program looks at the same memory as numbers with 32 and with 64 bits (`mem` and `wide` in
 // runtime/heap.blood).
 
+/// Whether the program wants small pages only, see `stla_commit`. Then each large piece of memory that it takes says so, for systems that give large pages to everybody.
+static int narrow;
+static void small(void *p, size_t n) {
+#if defined(MADV_NOHUGEPAGE)
+  if (narrow) madvise(p, n, MADV_NOHUGEPAGE);
+#endif
+}
+
 /// A block of addresses outside of the heap; 0 if there is none. A page of it gets memory, with zeros, when somebody uses it first.
-size_t stla_block(size_t bytes) { void *p = mmap(0, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); return p == MAP_FAILED ? 0 : (size_t) p; }
+size_t stla_block(size_t bytes) {
+  void *p = mmap(0, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  if (p == MAP_FAILED) return 0;
+  small(p, bytes);
+  return (size_t) p;
+}
 /// Gives a whole block back.
 void stla_leave(size_t at, size_t bytes) { munmap((void *) at, bytes); }
 /// Gives the memory of a part of a block back, and keeps its addresses: whoever uses it again finds zeros. `bytes` is a multiple of 65536, `at` only one of the page size: the system promises no more for a block.
@@ -70,7 +81,9 @@ __attribute__((visibility("hidden"))) float fmodf(float a, float b) { return stl
 /// Takes the addresses for the heap, of which the program uses the first `bytes`. Where the system limits addresses (`ulimit -v`), it
 /// takes no more than these. Then a wrong index, which only a mistake in the runtime could make, is not sure to stop the program.
 int stla_reserve(size_t most, size_t bytes) {
-  heap = block(whole = most, PROT_NONE);
+  // It begins at a multiple of 2 MB, so that its large pages are where start.blood wants them.
+  heap = block((whole = most) + ALIGN, PROT_NONE);
+  if (heap) heap = (char *) (((size_t) heap + ALIGN - 1) & -(size_t) ALIGN);
   if (!heap) heap = block(whole = (bytes + PAGE - 1) & -(size_t) PAGE, PROT_NONE);
   return heap ? 0 : -1;
 }
@@ -89,16 +102,31 @@ void stla_give_back(size_t at, size_t bytes) {
 #endif
 }
 
-/// The native stack of threads that start from now on. Blood asks for 8 MiB for each, and it asks this function, which stands in front of the one of the
-/// C library.
-static size_t stacks;
-int pthread_attr_setstacksize(pthread_attr_t *a, size_t n) {
-  static int (*real)(pthread_attr_t *, size_t);
-  if (!real) real = (int (*)(pthread_attr_t *, size_t)) dlsym(RTLD_NEXT, "pthread_attr_setstacksize");
-  n = n < stacks ? stacks : n;
-  return real(a, (n + PAGE - 1) & -(size_t) PAGE); // some systems refuse a part of a page
+/// Starts a thread with so many bytes of native stack, 8 MiB at least. It runs `stla_thread` in gates.blood, and nobody waits for its end.
+extern void stla_thread(uint32_t id);
+static void *begin(void *id) {
+#if defined(__linux__)
+  pthread_attr_t a;
+  void *p;
+  size_t n;
+  if (narrow && !pthread_getattr_np(pthread_self(), &a)) { if (!pthread_attr_getstack(&a, &p, &n)) small(p, n); pthread_attr_destroy(&a); }
+#endif
+  stla_thread((uint32_t) (size_t) id);
+  return 0;
 }
-void stla_stacks(size_t bytes) { stacks = bytes; }
+int stla_fork(uint32_t id, size_t stack) {
+  pthread_attr_t a;
+  pthread_t t;
+  if (stack < 8 << 20) stack = 8 << 20;
+  int e = pthread_attr_init(&a);
+  if (e) return e;
+  pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+  e = pthread_attr_setstacksize(&a, (stack + PAGE - 1) & -(size_t) PAGE); // some systems refuse a part of a page
+  if (!e) e = pthread_create(&t, &a, begin, (void *) (size_t) id);
+  pthread_attr_destroy(&a);
+  return e;
+}
+void stla_rest(void) { pause(); }
 
 /// Java ignores two signals: who writes to a pipe or a socket that nobody reads any more, or more into a file than the system allows (`ulimit -f`), gets an
 /// error and goes on. With a function that does nothing, programs that this one starts do not inherit that, as with Java.
@@ -177,7 +205,7 @@ size_t stla_limit(void) { struct rlimit l; return getrlimit(RLIMIT_AS, &l) || l.
 size_t stla_fits(size_t bytes) {
   for (size_t n = bytes; n > PAGE; n /= 2) {
     char *p = block(n, PROT_READ | PROT_WRITE);
-    if (p) { munmap(p - PAGE, n + PAGE); return n == bytes ? n : n / 2; }
+    if (p) { munmap(p, n); return n == bytes ? n : n / 2; }
   }
   return PAGE;
 }
@@ -185,10 +213,14 @@ size_t stla_fits(size_t bytes) {
 /// Gives the first bytes of the heap memory, and asks for large pages there: the system clears one of 2 MB in half the time of the 512 small ones that would be in its place, and the processor finds an address in it faster. Many systems, Ubuntu too, only
 /// give them to those who ask. Where there are none, or the system refuses, nothing changes. Only the heap asks: a program uses little of a thread's stack, and gives parts of the blocks outside of the heap back. On ARM, a system can have pages of 64 KB, and
 /// its large ones have 512 MB then: that is too much for a small run.
-int stla_commit(size_t bytes) {
+/// Large pages take more memory, because what is empty in one is there, too. With `-XX:-UseTransparentHugePages`, `pages` is 0, and the program says for its own memory that it wants none. In Java this option only means that the program does not ask. The system has a switch for a whole
+/// process, too (`PR_SET_THP_DISABLE`), but programs that this one starts would inherit it.
+int stla_commit(size_t bytes, int pages) {
   if (mprotect(heap, bytes, PROT_READ | PROT_WRITE)) return -1;
+  narrow = !pages;
+  small(heap, whole);
 #if defined(MADV_HUGEPAGE)
-  if (sysconf(_SC_PAGESIZE) == 4096 && !madvise(heap, bytes, MADV_HUGEPAGE)) large = bytes;
+  if (!narrow && sysconf(_SC_PAGESIZE) == 4096 && !madvise(heap, bytes, MADV_HUGEPAGE)) large = bytes;
 #endif
   return 0;
 }
@@ -291,7 +323,7 @@ int stla_extend(size_t at, size_t bytes) {
   for (size_t u = at / UNIT, z = rounded(at + bytes, UNIT) / UNIT; u < z; u++) __atomic_fetch_or(&named[u / 8], (unsigned char) (1 << u % 8), __ATOMIC_RELEASE);
   return 0;
 }
-int stla_commit(size_t bytes) { return stla_extend(0, bytes); }
+int stla_commit(size_t bytes, int pages) { (void) pages; return stla_extend(0, bytes); }
 /// The next one who touches it gets new memory, with zeros.
 void stla_give_back(size_t at, size_t bytes) { VirtualFree(heap + at, bytes, MEM_DECOMMIT); }
 size_t stla_block(size_t bytes) {
@@ -325,13 +357,16 @@ size_t stla_fits(size_t bytes) {
   return PAGE;
 }
 
-/// The native stack of threads that start from now on: addresses, which get memory when the stack grows. Blood asks this function for 8 MiB for each, because it stands in front of the one of the system.
-static size_t stacks;
-void stla_stacks(size_t bytes) { stacks = bytes; }
-HANDLE started(SECURITY_ATTRIBUTES *a, SIZE_T stack, LPTHREAD_START_ROUTINE f, void *x, DWORD flags, DWORD *id) __asm__("CreateThread");
-HANDLE started(SECURITY_ATTRIBUTES *a, SIZE_T stack, LPTHREAD_START_ROUTINE f, void *x, DWORD flags, DWORD *id) {
-  return CreateRemoteThread(GetCurrentProcess(), a, stack < stacks ? rounded(stacks, PAGE) : stack, f, x, flags | STACK_SIZE_PARAM_IS_A_RESERVATION, id);
+/// Starts a thread with so many bytes of native stack, 8 MiB at least: addresses, which get memory when the stack grows. It runs `stla_thread` in gates.blood, and nobody waits for its end.
+extern void stla_thread(uint32_t id);
+static DWORD WINAPI begin(void *id) { stla_thread((uint32_t) (size_t) id); return 0; }
+int stla_fork(uint32_t id, size_t stack) {
+  HANDLE t = CreateThread(0, rounded(stack < 8 << 20 ? 8 << 20 : stack, PAGE), begin, (void *) (size_t) id, STACK_SIZE_PARAM_IS_A_RESERVATION, 0);
+  if (!t) return -1;
+  CloseHandle(t);
+  return 0;
 }
+void stla_rest(void) { Sleep(INFINITE); }
 
 int32_t stla_processor(void) {
 #if defined(__x86_64__)
@@ -363,6 +398,8 @@ uint64_t stla_enter(size_t at, uint64_t *regs, uint64_t *out, uint64_t *table) {
 #endif
 
 size_t stla_heap(void) { return (size_t) heap; }
+/// Where a new thread finds what all of them share: see `World` in gates.blood.
+size_t stla_world(void) { static View v; return (size_t) &v; }
 /// A view of memory, as Blood has it: the address and `n` elements. That of the heap, or of a new block outside of it with so many bytes, as numbers with 64 bits.
 const View *stla_view(size_t bytes, size_t n) {
   static View v;

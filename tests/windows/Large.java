@@ -56,7 +56,7 @@ public class Large {
     for (int t = 0; t < 6; t++) {
       int no = t;
       l.add(x.submit(() -> {
-        Random q = new Random(seed * 100 + no);
+        Random q = new Random((seed * 100L + no) * 0x9E3779B97F4A7C15L);
         int wrong = 0;
         for (int i = 0; i < rounds; i++) {
           int k = q.nextInt(f.length), n = sizes[k], way = q.nextInt(5);

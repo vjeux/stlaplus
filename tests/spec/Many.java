@@ -90,7 +90,7 @@ public class Many {
   public static void main(String[] a) throws Exception {
     Path d = Path.of(a[0]); Files.createDirectories(d); int n = Integer.parseInt(a[2]);
     for (int i = 0; i < n; i++) {
-      r = new Random(Long.parseLong(a[1]) * 1000003 + i); vars = new ArrayList<>(); int k = 3 + r.nextInt(3); String init = "", name = "M" + i; vars.add(new String[] {"v0", "n", "" + (3 + r.nextInt(5))}); String[] first = {"0"}; init = "v0 = 0";
+      r = new Random((Long.parseLong(a[1]) * 1000003L + i) * 0x9E3779B97F4A7C15L); vars = new ArrayList<>(); int k = 3 + r.nextInt(3); String init = "", name = "M" + i; vars.add(new String[] {"v0", "n", "" + (3 + r.nextInt(5))}); String[] first = {"0"}; init = "v0 = 0";
       for (int j = 1; j < k; j++) {
         String v = "v" + j; String t = pick("n", "n", "w", "b", "s", "m", "S", "S", "i", "i", "q", "q", "Q", "r", "f", "g", "v", "v"), x;
         switch (t) {

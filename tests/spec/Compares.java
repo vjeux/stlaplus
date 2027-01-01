@@ -1,6 +1,7 @@
 import java.nio.file.*;
 import java.util.*;
 import tla2sany.semantic.*;
+import tla2sany.semantic.Errors;
 import tlc2.tool.FingerprintException;
 import tlc2.value.impl.*;
 import util.UniqueString;

@@ -48,5 +48,5 @@ public class Names {
     t.append("Con == " + b(2, List.of("x", "y")) + " \\/ TRUE\nInit == x = 0 /\\ y \\in 0..1 /\\ out = <<>>\nNext == x < 3 /\\ x' = x + 1 /\\ y' = (x + y) % 3 /\\ out' = <<" + o + ">>\n====\n"); Files.writeString(dir.resolve(m + ".tla"), t); Files.writeString(dir.resolve(m + ".cfg"), "INIT Init\nNEXT Next\n" + (p(3) ? "INVARIANT Con\n" : "") + "CHECK_DEADLOCK FALSE\n");
   }
   static final String HEAD = "EXTENDS Integers, Sequences, FiniteSets, TLC\nSay(n, e) == Print(<<n, e>>, e)\n";
-  public static void main(String[] a) throws Exception { Path d = Path.of(a[0]); Files.createDirectories(d); long seed = Long.parseLong(a[1]); int n = Integer.parseInt(a[2]); for (int i = 0; i < n; i++) new Names(new Random(seed * 1000003 + i)).model(d, "N" + seed + "_" + i); }
+  public static void main(String[] a) throws Exception { Path d = Path.of(a[0]); Files.createDirectories(d); long seed = Long.parseLong(a[1]); int n = Integer.parseInt(a[2]); for (int i = 0; i < n; i++) new Names(new Random((seed * 1000003L + i) * 0x9E3779B97F4A7C15L)).model(d, "N" + seed + "_" + i); }
 }

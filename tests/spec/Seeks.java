@@ -37,7 +37,7 @@ public class Seeks {
   static Value set(Random r, Value[] l, boolean sorted) { SetEnumValue s = new SetEnumValue(l.clone(), false); if (sorted) try { s.normalize(); } catch (RuntimeException e) { } return s; }
   /** The two sides, and all values that are in them, always the same ones for a seed. */
   static Object[] make(long seed, int how) {
-    Value[] l = Sorts.list(seed); Random r = new Random(seed * 31 + how); tlc2.TLCGlobals.setBound = r.nextInt(6) == 0 ? 20 + r.nextInt(300) : 1000000; int n = l.length, cut = n == 0 ? 0 : r.nextInt(n + 1);
+    Value[] l = Sorts.list(seed); Random r = new Random((seed * 31 + how) * 0x9E3779B97F4A7C15L); tlc2.TLCGlobals.setBound = r.nextInt(6) == 0 ? 20 + r.nextInt(300) : 1000000; int n = l.length, cut = n == 0 ? 0 : r.nextInt(n + 1);
     // A second list with some of the same values, made again, so that they are equal but other objects.
     Value[] m = r.nextInt(3) > 0 ? Sorts.list(seed) : Sorts.list(seed + 7000000001L); if (r.nextInt(2) == 0 && l.length > 0) { List<Value> d = new ArrayList<>(Arrays.asList(l)); d.addAll(Arrays.asList(Sorts.list(seed))); if (r.nextInt(2) == 0) Collections.shuffle(d, r); l = d.toArray(new Value[0]); n = l.length; }
     Value a = set(r, l, r.nextInt(4) == 0), b = set(r, m, r.nextInt(4) == 0); if (r.nextInt(8) == 0) { int from = r.nextInt(5) - 2; b = new IntervalValue(from, from + r.nextInt(200) - 1); } if (r.nextInt(12) == 0) { int from = r.nextInt(5) - 2; a = new IntervalValue(from, from + r.nextInt(200) - 1); }

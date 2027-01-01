@@ -208,15 +208,29 @@ public final class Arrays {
     if (from < 0) throw new ArrayIndexOutOfBoundsException(from);
     if (to > n) throw new ArrayIndexOutOfBoundsException(to);
   }
-  @SuppressWarnings("unchecked") public static <T> T[] copyOf(T[] original, int n) { return (T[]) copyOf(original, n, original.getClass()); }
+  /** An array of the same class with so many places. */
+  @Fx("gc") private static native Object[] like(Object[] a, int n);
+  @SuppressWarnings("unchecked") public static <T> T[] copyOf(T[] original, int n) {
+    if (original == null || n < 0) return (T[]) copyOf(original, n, original.getClass());
+    T[] r = (T[]) like(original, n);
+    System.arraycopy(original, 0, r, 0, Math.min(original.length, n));
+    return r;
+  }
   @SuppressWarnings("unchecked") public static <T, U> T[] copyOf(U[] original, int n, Class<? extends T[]> newType) {
     T[] r = (Object) newType == (Object) Object[].class ? (T[]) new Object[n] : (T[]) Array.newInstance(newType.getComponentType(), n);
     System.arraycopy(original, 0, r, 0, Math.min(original.length, n));
     return r;
   }
   @SuppressWarnings("unchecked") public static <T> T[] copyOfRange(T[] original, int from, int to) {
-    if (from > to) throw new IllegalArgumentException(from + " > " + to);
-    T[] r = (T[]) Array.newInstance(original.getClass().getComponentType(), to - from);
+    if (original == null || to - from < 0) return (T[]) copyOfRange(original, from, to, original.getClass());
+    T[] r = (T[]) like(original, to - from);
+    System.arraycopy(original, from, r, 0, Math.min(original.length - from, to - from));
+    return r;
+  }
+  /** For arrays of objects Java asks whether the length is below 0, and for those of numbers whether `from` is above `to`: with a very large range only the first one says so here. */
+  @SuppressWarnings("unchecked") public static <T, U> T[] copyOfRange(U[] original, int from, int to, Class<? extends T[]> newType) {
+    if (to - from < 0) throw new IllegalArgumentException(from + " > " + to);
+    T[] r = (Object) newType == (Object) Object[].class ? (T[]) new Object[to - from] : (T[]) Array.newInstance(newType.getComponentType(), to - from);
     System.arraycopy(original, from, r, 0, Math.min(original.length - from, to - from));
     return r;
   }

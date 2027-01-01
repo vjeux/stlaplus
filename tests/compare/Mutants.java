@@ -132,7 +132,7 @@ public final class Mutants {
     // Those with a configuration are twice as likely, since the model checker can say something about them.
     for (Path f : new ArrayList<>(modules)) if (Files.exists(f.resolveSibling(f.getFileName().toString().replace(".tla", ".cfg")))) modules.add(f);
     for (int n = 0; n < count; n++) {
-      r = new Random(seed * 1000003 + n);
+      r = new Random((seed * 1000003L + n) * 0x9E3779B97F4A7C15L);
       Path f = pick(modules);
       String name = f.getFileName().toString().replace(".tla", ""), text = read(f);
       if (!name.matches("\\w+")) { continue; }

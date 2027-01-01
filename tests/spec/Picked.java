@@ -68,5 +68,5 @@ public class Picked {
     t.append("Init == x = 0 /\\ y \\in 0..1 /\\ out = <<>>" + (chance ? " /\\ TLCSet(7, y)" : "") + "\nNext == " + (WIDE ? "x < 30 /\\ x' \\in {x + 1, x + 2} /\\ y' \\in 0..2 /\\ out' = Row(x % 3, y)" : "x < 3 /\\ x' = x + 1 /\\ y' = (y + 1) % 3 /\\ out' = Row(x, y)") + "\n====\n"); Files.writeString(dir.resolve(m + ".tla"), t); Files.writeString(dir.resolve(m + ".cfg"), "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\nCONSTANT C = " + r.nextInt(3) + "\n" + (p(2) ? "INVARIANT Inv\n" : ""));
   }
   String pickOwn(char k, In i) { List<Def> l = new ArrayList<>(all); all.clear(); String s = pick(k, 2, i); all.addAll(l); return s; }
-  public static void main(String[] a) throws Exception { Path d = Path.of(a[0]); Files.createDirectories(d); long seed = Long.parseLong(a[1]); int n = Integer.parseInt(a[2]); for (int i = 0; i < n; i++) new Picked(new Random(seed * 1000003 + i)).model(d, "K" + seed + "_" + i); }
+  public static void main(String[] a) throws Exception { Path d = Path.of(a[0]); Files.createDirectories(d); long seed = Long.parseLong(a[1]); int n = Integer.parseInt(a[2]); for (int i = 0; i < n; i++) new Picked(new Random((seed * 1000003L + i) * 0x9E3779B97F4A7C15L)).model(d, "K" + seed + "_" + i); }
 }

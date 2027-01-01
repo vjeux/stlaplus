@@ -180,7 +180,7 @@ public final class Specs {
   public static void main(String[] a) throws Exception {
     long seed = Long.parseLong(a[2]);
     for (int i = 0; i < Integer.parseInt(a[1]); i++) {
-      Exprs.r = r = new Random(seed * 1000003 + i);
+      Exprs.r = r = new Random((seed * 1000003L + i) * 0x9E3779B97F4A7C15L);
       spec(Paths.get(a[0], "s" + i), "Sp" + i);
     }
   }

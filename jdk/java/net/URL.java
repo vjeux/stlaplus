@@ -52,11 +52,7 @@ public final class URL implements Serializable {
   public URLConnection openConnection() throws IOException { return protocol.startsWith("http") ? new HttpURLConnection(this) : new URLConnection(this); }
 
   /** Percent-encodes what may not stand in the path of a URL. */
-  public static String quote(String s) {
-    StringBuilder b = new StringBuilder();
-    for (byte x : s.getBytes(java.nio.charset.StandardCharsets.UTF_8)) { int c = x & 0xff; if (c > 32 && c < 127 && "\"%<>?#[]^`{|}\\".indexOf(c) < 0) b.append((char) c); else b.append('%').append(Character.toUpperCase(Character.forDigit(c >> 4, 16))).append(Character.toUpperCase(Character.forDigit(c & 15, 16))); }
-    return b.toString();
-  }
+  public static String quote(String s) { return URI.file(s); }
   private void writeObject(java.io.ObjectOutputStream s) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = s.putFields(); f.put("hashCode", -1); f.put("port", port); f.put("authority", (Object) (host.isEmpty() ? null : host + (port < 0 ? "" : ":" + port))); f.put("file", (Object) file); f.put("host", (Object) host); f.put("protocol", (Object) protocol); f.put("ref", (Object) ref); s.writeFields(); }
   private void readObject(java.io.ObjectInputStream s) throws java.io.IOException, ClassNotFoundException { java.io.ObjectInputStream.GetField f = s.readFields(); protocol = (String) f.get("protocol", (Object) null); host = (String) f.get("host", (Object) ""); file = (String) f.get("file", (Object) ""); ref = (String) f.get("ref", (Object) null); port = f.get("port", -1); }
 }

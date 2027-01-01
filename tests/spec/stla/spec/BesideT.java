@@ -53,7 +53,7 @@ public final class BesideT {
    */
   private static long races(ExecutorService x, int n, long seed, long nanos) throws Exception {
     long all = 0, begin = System.nanoTime(); for (int k = 0; System.nanoTime() - begin < nanos; k++) {
-      Kept kept = new Kept(); Terms t = new Terms(kept, 1L << 30); kept.terms = t; t.cells = Arrays.copyOf(t.cells, 1 << 18); int m = 64 << k % 4, from = new Random(seed * 1000003 + k).nextInt(1 << 28); AtomicIntegerArray at = new AtomicIntegerArray(n * 16); List<Future<int[]>> l = new ArrayList<>(); Terms[] views = new Terms[n];
+      Kept kept = new Kept(); Terms t = new Terms(kept, 1L << 30); kept.terms = t; t.cells = Arrays.copyOf(t.cells, 1 << 18); int m = 64 << k % 4, from = new Random((seed * 1000003L + k) * 0x9E3779B97F4A7C15L).nextInt(1 << 28); AtomicIntegerArray at = new AtomicIntegerArray(n * 16); List<Future<int[]>> l = new ArrayList<>(); Terms[] views = new Terms[n];
       for (int c = 0; c < n; c++) { int me = c; Terms v = views[c] = new Terms(t); l.add(x.submit(() -> {
         int[] f = new int[2 * m]; v.look(); try {
           for (int i = 0; i < m; i++) { at.set(me * 16, i + 1); for (int o = 0; o < n; o++) for (int z = 0; at.get(o * 16) <= i; z++) if (z > 100) Thread.yield(); else Thread.onSpinWait(); int[] e = EQUAL[i % 2]; int g = value(v, from + 3 * i, e[(me + i / 2) % e.length]); f[2 * i] = g; f[2 * i + 1] = v.cls(g); if (v.count(g) != 2 || v.atom(i % 2 == 0 ? v.member(g, 1) : v.entry(g, 1)) != from + 3 * i + 1) throw new IllegalStateException("a value without its parts"); }
@@ -73,7 +73,7 @@ public final class BesideT {
    */
   private static long types(ExecutorService x, int n, long seed, long nanos) throws Exception {
     long all = 0, begin = System.nanoTime(); for (int k = 0; System.nanoTime() - begin < nanos; k++) {
-      Kept kept = new Kept(), kept1 = new Kept(); Terms t = new Terms(kept, 1L << 30), u = new Terms(kept1, 1L << 30); kept.terms = t; kept1.terms = u; t.cells = Arrays.copyOf(t.cells, 1 << 20); int m = 32 << k % 5, from = new Random(seed * 1000003 + k).nextInt(1 << 28); AtomicIntegerArray at = new AtomicIntegerArray(n * 16); List<Future<int[]>> l = new ArrayList<>(); Terms[] views = new Terms[n];
+      Kept kept = new Kept(), kept1 = new Kept(); Terms t = new Terms(kept, 1L << 30), u = new Terms(kept1, 1L << 30); kept.terms = t; kept1.terms = u; t.cells = Arrays.copyOf(t.cells, 1 << 20); int m = 32 << k % 5, from = new Random((seed * 1000003L + k) * 0x9E3779B97F4A7C15L).nextInt(1 << 28); AtomicIntegerArray at = new AtomicIntegerArray(n * 16); List<Future<int[]>> l = new ArrayList<>(); Terms[] views = new Terms[n];
       for (int c = 0; c < n; c++) { int me = c; Terms v = views[c] = new Terms(t); l.add(x.submit(() -> {
         int[] f = new int[2 * m]; v.look(); try {
           for (int i = 0; i < m; i++) { at.set(me * 16, i + 1); for (int o = 0; o < n; o++) for (int z = 0; at.get(o * 16) <= i; z++) if (z > 100) Thread.yield(); else Thread.onSpinWait(); int y = from + 7 * i + (me % 2 == 0 ? 0 : 1000003 * (1 + me)), g = shape(v, y); f[2 * i] = y; f[2 * i + 1] = v.type(g); }
@@ -87,7 +87,7 @@ public final class BesideT {
     System.load(a[0]); long seed = Long.parseLong(a[1]); int rounds = Integer.parseInt(a[2]), n = a.length > 3 ? Integer.parseInt(a[3]) : 4; tlc2.util.FP64.Init(1); TermsT.mod = new Value[] {ModelValue.make("m1"), ModelValue.make("m2"), ModelValue.make("m3")}; ModelValue.setValues();
     long steps = 0, none = 0; ExecutorService x = Executors.newFixedThreadPool(n, z -> { Thread t = new Thread(z); t.setDaemon(true); return t; });
     for (int k = 0; k < rounds; k++) {
-      r = TermsT.r = new Random(seed * 1000003 + k); r.nextInt(); Hold h = new Hold(), one = new Hold(), plan = new Hold(); List<long[]> first = new ArrayList<>();
+      r = TermsT.r = new Random((seed * 1000003L + k) * 0x9E3779B97F4A7C15L); r.nextInt(); Hold h = new Hold(), one = new Hold(), plan = new Hold(); List<long[]> first = new ArrayList<>();
       while (first.size() < FIRST) { Value v = TermsT.value(3); try { v.deepNormalize(); v.fingerPrint(17); v.deepNormalize(); } catch (RuntimeException e) { continue; } long[] l = new long[3]; boolean all = true; for (int i = 0; i < 3; i++) try { l[i] = List.of(h, one, plan).get(i).t.of(v); } catch (Code.Ask e) { all = false; } if (all) first.add(l); } // also where it has no number: some of its parts can have one
       // First one thread with values of its own finds out what is made from what: two of the last results or of the first values, and something that goes with them, but for one step in ten. From time to time it is a pair of numbers.
       int m = STEPS; int[] op = new int[m], p = new int[m], q = new int[m]; long[] s = new long[FIRST + m]; for (int i = 0; i < FIRST; i++) s[i] = first.get(i)[2];
@@ -99,7 +99,7 @@ public final class BesideT {
       // Then one does these steps, and only these: what there is already can decide whether a question has an answer.
       for (int i = 0; i < FIRST; i++) s[i] = first.get(i)[1]; for (int i = 0; i < m; i++) { long y = op[i] < 0 ? Terms.NO : one.t.ask(one.q[op[i]], s[p[i]], s[q[i]]); if (op[i] >= 0 && y == Terms.NO) none++; s[FIRST + i] = y == Terms.NO || y == 0 || y == 1 ? s[p[i]] : y; steps++; }
       CyclicBarrier b = new CyclicBarrier(n); List<Future<long[]>> l = new ArrayList<>(); Terms[] views = new Terms[n]; for (int c = 0; c < n; c++) views[c] = new Terms(h.t); h.t.cells = Arrays.copyOf(h.t.cells, 1 << 18); // these don't move while there are several workers
-      for (int c = 0; c < n; c++) { int me = c; Random own = new Random(seed * 31 + k * 7L + c); l.add(x.submit(() -> {
+      for (int c = 0; c < n; c++) { int me = c; Random own = new Random((seed * 31 + k * 7L + c) * 0x9E3779B97F4A7C15L); l.add(x.submit(() -> {
         Terms v = views[me]; v.look(); long[] w = new long[FIRST + m], ask = new long[3]; for (int i = 0; i < FIRST; i++) w[i] = first.get(i)[0]; b.await();
         for (int i = 0; i < m; i++) {
           if (own.nextInt(64) == 0) for (int z = own.nextInt(3000); z > 0; z--) Thread.onSpinWait(); // so that not all of them are always at the same step
@@ -118,7 +118,7 @@ public final class BesideT {
     for (int k = 0; k < rounds; k++) {
       Kept kept = new Kept(); Terms t = new Terms(kept, 1L << 30); kept.terms = t; Terms.Question q = new Terms.Question() { @Override long answer(long y, long z) { return CrowdT.answer(y, z); } @Override long beside(Terms v, long y, long z) { return CrowdT.answer(y, z); } }; t.number(q); int s = k, m = 200 << k % 5; List<Future<long[]>> l = new ArrayList<>(); CyclicBarrier b = new CyclicBarrier(n); Terms[] views = new Terms[n]; for (int c = 0; c < n; c++) views[c] = new Terms(t);
       for (int c = 0; c < n; c++) { int me = c; l.add(x.submit(() -> {
-        Terms v = views[me]; v.look(); Random own = new Random(seed * 1000003 + s * 64L + me); long[] ask = new long[3]; long had = 0; b.await();
+        Terms v = views[me]; v.look(); Random own = new Random((seed * 1000003 + s * 64L + me) * 0x9E3779B97F4A7C15L); long[] ask = new long[3]; long had = 0; b.await();
         for (int i = 0; i < m; i++) { boolean pair = own.nextInt(4) == 0; ask[0] = own.nextInt(m); ask[1] = own.nextInt(3); ask[2] = pair ? t.pair.number : q.number; if (!v.asked(ask, 0)) throw new IllegalStateException("no room"); long y = v.said(ask[2], ask[0], ask[1]); if (pair ? t.pair.first(y) != ask[0] || t.pair.second(y) != ask[1] : y != CrowdT.answer(ask[0], ask[1])) throw new IllegalStateException("another answer: " + y + " for " + ask[0] + " and " + ask[1]); had++; }
         return new long[] {had}; })); }
       for (Future<long[]> z : l) asked += z.get(300, TimeUnit.SECONDS)[0]; t.sound(); for (Terms v : views) v.gives(); t.sound();
@@ -130,7 +130,7 @@ public final class BesideT {
       // A third of them can only be made under the monitor, while the others go on.
       Terms.Question q = new Terms.Question() { @Override long answer(long y, long z) { return t.word(value(t, (int) y, (int) z)); } @Override long beside(Terms v, long y, long z) { return (y * 7 + z) % 3 == 0 ? Terms.LATER : v.word(value(v, (int) y, (int) z)); } }; t.number(q); t.cells = Arrays.copyOf(t.cells, 1 << 22);
       for (int c = 0; c < n; c++) { int me = c; l.add(x.submit(() -> {
-        Terms v = views[me]; v.look(); Random own = new Random(seed * 1000003 + s * 64L + me); long[] ask = new long[3], w = new long[2 * m]; b.await();
+        Terms v = views[me]; v.look(); Random own = new Random((seed * 1000003 + s * 64L + me) * 0x9E3779B97F4A7C15L); long[] ask = new long[3], w = new long[2 * m]; b.await();
         for (int i = 0; i < m; i++) { ask[0] = own.nextInt(all); ask[1] = own.nextInt(KINDS); ask[2] = q.number; if (!v.asked(ask, 0)) throw new IllegalStateException("no room"); w[2 * i] = ask[0] * KINDS + ask[1]; w[2 * i + 1] = v.said(ask[2], ask[0], ask[1]); }
         return w; })); }
       Map<Long, Long> one = new HashMap<>(); for (Future<long[]> z : l) { long[] w = z.get(300, TimeUnit.SECONDS); for (int i = 0; i < w.length; i += 2) { Long y = one.put(w[i], w[i + 1]); if (y != null && y != w[i + 1]) throw new IllegalStateException("two threads have different numbers for one value"); } } made += one.size();

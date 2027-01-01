@@ -48,7 +48,7 @@ public class MachT {
     try (java.io.OutputStream o = new java.io.BufferedOutputStream(Files.newOutputStream(d.resolve("cases.bin")))) {
       java.nio.ByteBuffer w = java.nio.ByteBuffer.allocate(1 << 27).order(java.nio.ByteOrder.LITTLE_ENDIAN);
       for (int i = 0; i < n; i++) {
-        r = new Random(Long.parseLong(a[1]) * 7919 + i); int in = 1 + r.nextInt(8); c = new Code(in + 1, 100000); tries = r.nextInt(3) > 0;
+        r = new Random((Long.parseLong(a[1]) * 1000003L + i) * 0x9E3779B97F4A7C15L); int in = 1 + r.nextInt(8); c = new Code(in + 1, 100000); tries = r.nextInt(3) > 0;
         List<Integer> have = new ArrayList<>(); for (int j = 1; j <= in; j++) have.add(j);
         // Some have so many values at the same time that their places are further away than one instruction on ARM can say.
         boolean wide = i % 100 == 50; if (wide) for (int j = 0; j < 4500; j++) have.add(c.put(Code.ADD, any(have), 1 + r.nextInt(in), 0, 0));

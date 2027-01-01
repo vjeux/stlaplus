@@ -489,11 +489,13 @@ final class Body extends Emit {
     line(cont ? "continue" : "break");
   }
 
-  /** Emits code as if it stood at an outer level. */
+  /** Emits code as if it stood at an outer level. But it stands in the loops inside of that one: a `finally` that jumps by itself has to leave them, too. */
   void at(int level, Runnable r) {
     List<Level> rest = new ArrayList<>(levels.subList(level, levels.size()));
     levels.subList(level, levels.size()).clear();
+    for (Level v : rest) if (v instanceof Loop) levels.add(v);
     r.run();
+    levels.subList(level, levels.size()).clear();
     levels.addAll(rest);
   }
 
@@ -733,12 +735,14 @@ final class Body extends Emit {
   }
 
   /** Whether Blood sees too that nothing comes after this. */
-  static boolean ends(JCStatement s) {
-    if (s instanceof JCReturn || s instanceof JCThrow) return true;
-    if (s instanceof JCBlock) return !((JCBlock) s).stats.isEmpty() && ends(((JCBlock) s).stats.last());
+  boolean ends(JCStatement s) {
+    if (s instanceof JCReturn || s instanceof JCThrow || dead(s)) return true;
+    if (s instanceof JCBlock) return ends(((JCBlock) s).stats);
     if (s instanceof JCIf) return ((JCIf) s).elsepart != null && ends(((JCIf) s).thenpart) && ends(((JCIf) s).elsepart);
     return false;
   }
+  /** What stands behind one that never ends isn't written (`stmts`), so the last one that counts is the first of these. */
+  boolean ends(List<? extends JCStatement> l) { for (JCStatement s : l) if (!goesOn(s)) return ends(s); return false; }
 
   // ---------------------------------------------------------------- exceptions
 
@@ -784,6 +788,8 @@ final class Body extends Emit {
     boolean flagged = code.contains(v.flag + " = true");
     if (flagged) line("let " + v.flag + ": bool = false");
     if (thrSeq != thr) {
+      // A `finally` that always leaves by itself keeps every exception of the body: for the code around it there is only what the `finally` throws.
+      if (!finalizerCompletes && v.flags.isEmpty()) thrSeq = thr;
       String e = fresh("e");
       line("try {");
       out.append(code);
@@ -1002,7 +1008,7 @@ final class Body extends Emit {
       if ((m.flags & Flags.SYNCHRONIZED) != 0) sync(m.isStatic ? as(classLiteral("L" + c.flat + ";"), "Ljava.lang.Object;") : as(thisX(), "Ljava.lang.Object;"), run, done);
       else run.run();
       if (done) { if (m.ret.equals("V")) out.append("    ".repeat(ind)).append(POP).append("return ()\n"); }
-      else if (!m.ret.equals("V") && ((m.flags & Flags.SYNCHRONIZED) != 0 || l.isEmpty() || !ends(l.get(l.size() - 1)))) line("return " + zero(m.ret)); // not reached
+      else if (!m.ret.equals("V") && ((m.flags & Flags.SYNCHRONIZED) != 0 || !ends(l))) line("return " + zero(m.ret)); // not reached
     });
   }
 

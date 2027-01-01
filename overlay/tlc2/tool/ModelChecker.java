@@ -1176,7 +1176,7 @@ public class ModelChecker extends AbstractChecker
 		/** sTLA+: whether there can be a store that takes all states. */
 		private boolean direct() {
 			final stla.spec.Run r = ((Worker) workers[0]).compiled();
-			return r != null && errState == null && (!checkLiveness || r.lives()) && allStateWriter.isNoop() && r.first(theFPSet, theStateQueue, trace);
+			return r != null && errState == null && (!checkLiveness || r.lives()) && stla.spec.Run.silent(allStateWriter) && r.first(theFPSet, theStateQueue, trace);
 		}
 
 		@Override

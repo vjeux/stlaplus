@@ -2,6 +2,9 @@ package stla.spec;
 
 import java.util.Arrays;
 
+/** For the translator: this method stands in whoever calls it. */
+@interface Here { }
+
 /**
  * Whether the behavior graph of one order of solution has a component that is a counterexample. This is the question of TLC's `LiveWorker.checkSccs` and `checkComponent`, without what they do
  * when the answer is yes. For each possible error model, TLC looks for the components of the graph without the edges that contradict a <>[]. Here, the components are found once, with all edges.

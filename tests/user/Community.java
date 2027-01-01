@@ -76,7 +76,7 @@ public class Community {
     Path out = Path.of(a[0]).toAbsolutePath(); Files.createDirectories(out); String cp = Path.of(a[2]).toAbsolutePath() + ":" + Path.of(a[3]).toAbsolutePath(); int rounds = Integer.parseInt(a[5]), seed = Integer.parseInt(a[6]); List<String> java = List.of(a[1], "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-Xss16m", "-cp", cp, "tlc2.TLC"), port = new ArrayList<>(List.of(a[4], "-Xss16m")); port.addAll(Arrays.asList(a).subList(7, a.length)); port.addAll(List.of("-cp", cp, "tlc2.TLC"));
     int[] n = new int[6]; StringBuilder diff = new StringBuilder(); Map<String, Integer> bad = new TreeMap<>(); ExecutorService x = Executors.newFixedThreadPool(Integer.getInteger("jobs", 8)); List<Future<?>> f = new ArrayList<>();
     for (int k = 0; k < rounds; k++) {
-      r = new Random(seed + k); right = k % 2 == 0; List<String> e = new ArrayList<>(), op = new ArrayList<>(); for (int i = 0; i < 100; i++) { String o = OPS.get((k / 2 * 100 + i) % OPS.size()); if (right && o.contains("\"no.")) continue; op.add(o); e.add(expression(o)); }
+      r = new Random((seed + k) * 0x9E3779B97F4A7C15L); right = k % 2 == 0; List<String> e = new ArrayList<>(), op = new ArrayList<>(); for (int i = 0; i < 100; i++) { String o = OPS.get((k / 2 * 100 + i) % OPS.size()); if (right && o.contains("\"no.")) continue; op.add(o); e.add(expression(o)); }
       Path d = out.resolve("r" + (seed + k)); Files.createDirectories(d); Files.writeString(d.resolve("M.cfg"), "CONSTANTS\n m1 = m1\n m2 = m2\n"); int round = seed + k;
       f.add(x.submit(() -> {
         for (boolean again = true; again; ) { // the parser refuses a few: an operator where a value has to stand

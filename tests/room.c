@@ -1,6 +1,7 @@
 // The blocks of memory outside of the heap, and the heap's own pages, from several threads: runtime/native/memory.c as the program has it. On Linux: cc -O2 -pthread tests/room.c runtime/native/system.c -lm -o room && ./room. On Windows a block gets its memory when somebody touches it first, so all
 // of them do that at the same moment here. With `beyond` as the argument it reads a place that nobody may use, and has to be ended by the system.
 #define _CRT_SECURE_NO_WARNINGS
+#define _GNU_SOURCE
 #define __USE_MINGW_ANSI_STDIO 0
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,7 +30,9 @@ static int here, round_;
 static uint64_t *block_;
 static size_t length;
 static uint64_t next(uint64_t *s) { *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17; return *s; }
-static void meet(void) { int r = __atomic_load_n(&round_, __ATOMIC_SEQ_CST); if (__atomic_add_fetch(&here, 1, __ATOMIC_SEQ_CST) == THREADS) { here = 0; __atomic_store_n(&round_, r + 1, __ATOMIC_SEQ_CST); } else while (__atomic_load_n(&round_, __ATOMIC_SEQ_CST) == r) SWAP(); }
+static void gather(void) { int r = __atomic_load_n(&round_, __ATOMIC_SEQ_CST); if (__atomic_add_fetch(&here, 1, __ATOMIC_SEQ_CST) == THREADS) { here = 0; __atomic_store_n(&round_, r + 1, __ATOMIC_SEQ_CST); } else while (__atomic_load_n(&round_, __ATOMIC_SEQ_CST) == r) SWAP(); }
+/// A compiler may see that `gather` writes neither `length` nor `block_`, and read them before the call. GCC does, and then a thread has the length of the block before.
+#define meet() do { gather(); __asm__ volatile("" : : : "memory"); } while (0)
 /// Every thread has its own word in each line of eight, writes it into places all over the block, and finds it there again.
 static RUNS work(void *x) {
   size_t me = (size_t) x; uint64_t s = 88172645463325252ull + me; long long bad = 0;
@@ -55,8 +58,11 @@ static int asks(char *p) {
 #endif
   return r;
 }
+/// Threads as the program starts them: each has its number, and as much stack as it was promised.
+static int begun[40]; static long long deep(int n) { volatile char b[65536]; b[n % 65536] = 1; b[65535 - n % 65536] = 1; return n == 0 ? b[0] : deep(n - 1) + b[n % 65536]; }
+void stla_thread(uint32_t id) { long long k = deep((int) ((id % 4 == 0 ? 1 : id) * 8 << 20) / 65536 - 8); if (k > 0) __atomic_add_fetch(&begun[id], 1, __ATOMIC_SEQ_CST); __atomic_add_fetch(&begun[0], 1, __ATOMIC_SEQ_CST); }
 int main(int n, char **a) {
-  if (stla_reserve((size_t) 64 << 30, (size_t) 1 << 28) || stla_commit((size_t) 1 << 28)) { printf("no heap\n"); return 1; }
+  if (stla_reserve((size_t) 64 << 30, (size_t) 1 << 28) || stla_commit((size_t) 1 << 28, 1)) { printf("no heap\n"); return 1; }
   char *h = (char *) stla_heap();
   // Pages behind the first part: usable once they are named, and clean again once they are given back.
   if (stla_extend((size_t) 10 << 30, 65536)) wrong++;
@@ -70,6 +76,10 @@ int main(int n, char **a) {
   size_t many[1200]; for (int i = 0; i < 1200; i++) { many[i] = stla_block(100000 + i); if (!many[i]) wrong++; }
   for (int i = 0; i < 1200; i++) ((char *) many[i])[99999] = (char) i; for (int i = 0; i < 1200; i++) if (((char *) many[i])[99999] != (char) i || ((char *) many[i])[5]) wrong++;
   for (int i = 0; i < 1200; i += 2) stla_leave(many[i], 100000 + i); for (int i = 0; i < 1200; i += 2) { many[i] = stla_block(100000 + i); if (((char *) many[i])[99999]) wrong++; } for (int i = 0; i < 1200; i++) stla_leave(many[i], 100000 + i);
+  for (uint32_t i = 1; i < 40; i++) if (stla_fork(i, i % 4 == 0 ? 0 : (size_t) i * 8 << 20)) { wrong++; begun[0]++; }
+  while (__atomic_load_n(&begun[0], __ATOMIC_SEQ_CST) < 39) SWAP(); for (int i = 1; i < 40; i++) if (begun[i] != 1) wrong++;
   Thread t[THREADS]; for (size_t i = 0; i < THREADS; i++) START(t[i], work, (void *) i); for (int i = 0; i < THREADS; i++) JOIN(t[i]);
+  // Without large pages, the heap and each new block say that they want none.
+  if (asks(h) != -1) { stla_commit((size_t) 1 << 28, 1); if (asks(h) != 1) wrong++; stla_commit((size_t) 1 << 28, 0); size_t b = stla_block(1 << 22); if (asks(h) || asks((char *) b)) wrong++; }
   printf("%lld uses, %lld wrong\n", uses, wrong); return wrong != 0;
 }

@@ -60,7 +60,7 @@ public class Strings {
   public static void main(String[] a) throws Exception {
     Path d = Path.of(a[0]); Files.createDirectories(d); long seed = Long.parseLong(a[1]); int count = Integer.parseInt(a[2]);
     for (int k = 0; k < count; k++) {
-      r = new Random(seed * 100003 + k); names = 0; String m = "St" + seed + "x" + k; int steps = 7 + r.nextInt(8), deep = 1 + r.nextInt(3); boolean strict = p(5); StringBuilder s = new StringBuilder("---- MODULE " + m + " ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\nCONSTANTS m1, m2, T_a, T_b\nVARIABLES n, i, s, q, w, o\n");
+      r = new Random((seed * 100003L + k) * 0x9E3779B97F4A7C15L); names = 0; String m = "St" + seed + "x" + k; int steps = 7 + r.nextInt(8), deep = 1 + r.nextInt(3); boolean strict = p(5); StringBuilder s = new StringBuilder("---- MODULE " + m + " ----\nEXTENDS Integers, Sequences, FiniteSets, TLC\nCONSTANTS m1, m2, T_a, T_b\nVARIABLES n, i, s, q, w, o\n");
       s.append("Name(k) == \"n-\" \\o ToString(k)\nFew == {x \\in {\"a\", \"b\", \"c\"} : \\A j \\in DOMAIN q : q[j] # x}\nSome(k) == {ToString(x) : x \\in {k, i}}\nBatches == {<<>>} \\cup {<<x>> : x \\in Few} \\cup {x \\in Few \\X Few : x[1] # x[2]}\n");
       s.append("Init == n = 0 /\\ i \\in 1..").append(1 + r.nextInt(3)).append(" /\\ s = ").append(of("\"a\"", "\"none\"", "ToString(i)", "ToString(9 - i)")).append(" /\\ q = ").append(of("<<>>", "<<\"b\">>")).append(" /\\ w = ").append(of("{}", "{\"z\", \"a\"}")).append(" /\\ o = <<>>\n");
       String bt = "(IF Len(q) > 4 THEN <<>> ELSE q)", at = "bt"; int way = r.nextInt(5);

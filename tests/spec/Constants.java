@@ -103,5 +103,5 @@ public class Constants {
     t.append("Safe(q) == q\nInit == v = 0 /\\ out = <<>>\nNext == v < 3 /\\ v' = v + 1 /\\ out' = <<" + call(n.get(0), 1, List.of("v")) + ", " + n(2, List.of("v")) + ", " + s(2, List.of("v")) + ", " + b(2, List.of("v")) + more + ">>\n====\n");
     Files.writeString(dir.resolve(m + ".tla"), t); Files.writeString(dir.resolve(m + ".cfg"), cfg);
   }
-  public static void main(String[] a) throws Exception { Path d = Path.of(a[0]); Files.createDirectories(d); long seed = Long.parseLong(a[1]); int n = Integer.parseInt(a[2]); for (int i = 0; i < n; i++) new Constants(new Random(seed * 1000003 + i)).model(d, "C" + seed + "_" + i); }
+  public static void main(String[] a) throws Exception { Path d = Path.of(a[0]); Files.createDirectories(d); long seed = Long.parseLong(a[1]); int n = Integer.parseInt(a[2]); for (int i = 0; i < n; i++) new Constants(new Random((seed * 1000003L + i) * 0x9E3779B97F4A7C15L)).model(d, "C" + seed + "_" + i); }
 }

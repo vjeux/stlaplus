@@ -8,6 +8,7 @@
 #include <stdlib.h>
 
 enum { ROOM = 1 << 20 };
+void stla_thread(uint32_t id) { (void) id; } // room.c has threads
 static unsigned char want[ROOM], other[ROOM];
 static uint64_t seed = 1, count;
 
@@ -26,7 +27,7 @@ static void check(void (*copy)(size_t, size_t, size_t), size_t size, size_t to, 
 }
 
 int main(void) {
-  if (stla_reserve((size_t) 1 << 36, ROOM) || stla_commit(ROOM)) { puts("no memory"); return 1; }
+  if (stla_reserve((size_t) 1 << 36, ROOM) || stla_commit(ROOM, 1)) { puts("no memory"); return 1; }
   void (*copies[])(size_t, size_t, size_t) = {stla_copy8, stla_copy16, stla_copy32};
   for (int k = 0; k < 3; k++)
     for (size_t place = 100; place < 116; place++)

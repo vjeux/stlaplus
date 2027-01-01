@@ -13,6 +13,8 @@ public final class Class<T> implements java.io.Serializable, java.lang.reflect.T
 
   /** Only for arrays and classes of the user: the other class objects are there from the start. */
   Class(int elem) { id = elem; array = true; }
+  /** For the class of an array: which elements it has, see `Native.arrayClass`. */
+  int number() { return id; }
   Class(int id, String name, UserClass user, int words, int[] refs, int[] supers, int sup, int kind) { this.id = id; this.name = name; this.user = user; this.words = words; this.refs = refs; this.supers = supers; this.sup = sup; this.kind = kind; }
 
   @Fx("") static native Class<?> primitive(int i);
@@ -45,8 +47,8 @@ public final class Class<T> implements java.io.Serializable, java.lang.reflect.T
   @Fx("vm") private static native boolean elemBelow(int a, int b);
   @Fx("gc") private static native int find(String name);
   int id() { return id; }
-  /** The words of the lines of `Reflection.describe`, once somebody has asked for them: TLC looks for a field of a module's class again for each of its methods. */
-  volatile String[][] members;
+  /** What `Reflection.describe` says, once somebody has asked for it: TLC looks for a field of a module's class again for each of its methods. */
+  volatile String members;
 
   /** Whether this class C says that it implements Comparable&lt;C&gt;. */
   public boolean comparesItself() { return user != null ? user.compares : Reflection.compares(id); }
@@ -157,8 +159,8 @@ public final class Class<T> implements java.io.Serializable, java.lang.reflect.T
   public Constructor<?>[] getConstructors() { java.util.List<Constructor<?>> l = new java.util.ArrayList<>(); for (Constructor<?> k : Reflection.constructors(this)) if (Modifier.isPublic(k.getModifiers())) l.add(k); return l.toArray(new Constructor<?>[0]); }
   public Method[] getDeclaredMethods() { return Reflection.methods(this); }
   public Method[] getMethods() { return Reflection.publicMethods(this); }
-  public Method getDeclaredMethod(String name, Class<?>... parameterTypes) throws NoSuchMethodException { return Reflection.method(this, Reflection.methods(this), name, parameterTypes); }
-  public Method getMethod(String name, Class<?>... parameterTypes) throws NoSuchMethodException { return Reflection.method(this, Reflection.publicMethods(this), name, parameterTypes); }
+  public Method getDeclaredMethod(String name, Class<?>... parameterTypes) throws NoSuchMethodException { return Reflection.method(this, Reflection.methods(this, name), name, parameterTypes); }
+  public Method getMethod(String name, Class<?>... parameterTypes) throws NoSuchMethodException { return Reflection.method(this, Reflection.publicMethods(this, name), name, parameterTypes); }
   public Field[] getDeclaredFields() { return Reflection.fields(this); }
   public Field[] getFields() { return Reflection.publicFields(this).toArray(new Field[0]); }
   private static Field field(java.util.List<Field> l, String name) throws NoSuchFieldException {

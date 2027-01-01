@@ -28,7 +28,7 @@ public final class CallT {
   public static void main(String[] a) throws Exception {
     System.load(a[0]); long seed = Long.parseLong(a[1]); int count = Integer.parseInt(a[2]), ends = 0, asks = 0, marks = 0, deep = 0, full = 0, late = 0; long states = 0;
     for (int k = 0; k < count; k++) {
-      r = new Random(seed * 1000003 + k); Kept kept = new Kept(); t = new Terms(kept, 1 << 24); kept.terms = t; Terms other = new Terms(new Kept(), 1 << 24); q = question(); t.number(q); other.number(question()); all = new ArrayList<>(); int inputs = 3 + r.nextInt(5); c = new Code(inputs, 100000); c.terms = t; have = new ArrayList<>(); for (int i = 1; i < inputs; i++) have.add(i);
+      r = new Random((seed * 1000003L + k) * 0x9E3779B97F4A7C15L); Kept kept = new Kept(); t = new Terms(kept, 1 << 24); kept.terms = t; Terms other = new Terms(new Kept(), 1 << 24); q = question(); t.number(q); other.number(question()); all = new ArrayList<>(); int inputs = 3 + r.nextInt(5); c = new Code(inputs, 100000); c.terms = t; have = new ArrayList<>(); for (int i = 1; i < inputs; i++) have.add(i);
       try {
         for (int i = r.nextInt(4); i >= 0; i--) all.add(function(all.size())); work(3 + r.nextInt(6));
         for (int i = 1 + r.nextInt(3); i > 0; i--) if (r.nextInt(3) == 0) {

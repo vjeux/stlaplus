@@ -119,7 +119,7 @@ public final class Live implements ILiveCheck {
     /** The tests of steps that have to hold on every edge; and the models, without these. */
     private final long[] all; private final Models models; final boolean free;
     Group(List<long[][]> l) { all = l.get(0)[0]; long[][] a = new long[l.size()][], b = new long[a.length][]; boolean f = true; for (long x : all) f &= x == 0; free = f; for (int i = 0; i < a.length; i++) { a[i] = l.get(i)[1]; b[i] = l.get(i)[2]; } models = new Models(a, b); }
-    boolean allows(Cycle c, long[] r, int edge) { for (int w = 0; w < all.length; w++) if (all[w] != 0 && (all[w] & ~c.step(r, edge, w)) != 0) return false; return true; }
+    @Here boolean allows(Cycle c, long[] r, int edge) { for (int w = 0; w < all.length; w++) if (all[w] != 0 && (all[w] & ~c.step(r, edge, w)) != 0) return false; return true; }
     /** Whether a component with these tests, each of which holds somewhere in it, can satisfy a model. Without a <>[] it does then. */
     boolean may(long[] st, long[] sp) { return Models.within(all, sp) && models.may(st, sp); }
   }

@@ -58,24 +58,18 @@ pub fn main() -> u8 needs { std.sys.Env } {
     let words = std.num.min<u64>(std.num.min<u64>(heap / 4, 4294967295) + HEAP_START.to_u64(), 4294967295 - stacks)
     // Half of the other addresses, at most four times as many as it has memory, are for large objects that find no place in the heap: see `elsewhere` in runtime/gc.blood.
     let more = std.num.min<u64>(4 * (words - HEAP_START.to_u64()), (4294967295 - stacks - words) / 2) / BLOCK.to_u64()
-    if provide { Os } { Os.reserve(WHOLE * 4, words * 4) } != 0 || provide { Os } { Os.commit(words * 4) } != 0 { let _ = provide { Os } { try { Os.write(1, "Error occurred during initialization of VM\nCould not reserve enough space for ${heap / 1024}KB object heap\n")? } catch { std.os.Errno { .. } => 0 } }; return 1 }
+    if provide { Os } { Os.reserve(WHOLE * 4, words * 4) } != 0 || provide { Os } { Os.commit(words * 4, if o.narrow { 0 } else { 1 }) } != 0 { let _ = provide { Os } { try { Os.write(1, "Error occurred during initialization of VM\nCould not reserve enough space for ${heap / 1024}KB object heap\n")? } catch { std.os.Errno { .. } => 0 } }; return 1 }
     let vm = provide { Os, std.Unsafe } { boot(Words.heap(), Pairs.heap(), Pairs.outside(Os.fits(physical() / 65536 * 65536)), words, o.logs, more.to_u32(), o.stress, o.count, o.whole, o.properties, told, env, deep, Hardware { cores: o.cores, memory: machine, most: shown(o.collector, heap, o.least) }) }
-    provide { Os } { Os.stacks(deep + 1500000); Os.pipes(); Os.files(if o.few { 0 } else { 1 }) }
-    provide { std.tasks.Tasks = std.tasks.PoolTasks, Os } {
-        scope {
-            let s = fork { starter(vm) }
-            // As in Java, the main thread gets a stack like all others: the one that the program starts with may be shorter.
-            let (base, room) = if vm.words > MAIN_STACK { vm.outer(vm.words) } else { (0u32, 0u32) }
-            let t = fork { vm.release(GATE_BEGUN); launch(vm, rest, lowest(deep), base, room) }
-            // Who waits for a task may run it on its own stack, so it has to have begun.
-            let _ = vm.acquire(GATE_BEGUN, 0)
-            let code = t.join_ok()
-            // The number stands for "no more threads".
-            vm.fork(THREADS)
-            s.join_ok()
-            code
-        }
-    }
+    provide { Os } { Os.pipes(); Os.files(if o.few { 0 } else { 1 }) }
+    // As in Java, the main thread gets a stack like all others: the one that the program starts with may be shorter.
+    let (base, room) = provide { Os } { if vm.words > MAIN_STACK { vm.outer(vm.words) } else { (0u32, 0u32) } }
+    let all: [Launch; 1] = [Launch { vm: vm, args: rest, base: base, room: room }]
+    provide { Os, std.Unsafe } { World.tell(all) }
+    // If the system gives no thread, this one does it, also as in Java.
+    provide { Os } { if Os.fork(1, deep + 1500000) != 0 { serve(1, all[0]) } }
+    // The program ends in one of its threads.
+    while all.len() == 1 { provide { Os } { Os.rest() } }
+    0
 }
 
 fn write(fd: i32, b: [u8]) needs { Os } { let i: u64 = 0; while i < b.len() { let n = try { Os.write(fd, b[i..b.len()])? } catch { std.os.Errno { .. } => { return () } }; i += n.to_u64() } }

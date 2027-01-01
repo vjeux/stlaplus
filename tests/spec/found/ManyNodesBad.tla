@@ -1,5 +1,6 @@
 ---- MODULE ManyNodesBad ----
 \* compiler: -Dstla.compile.after=5 -Dstla.compile.nodes=2
+\* not through the disk
 \* Properties whose nodes need several words if few of them go into one, and thousands of new states in one go of the search: there has to be room for what is said about all of their nodes. To see that: -Dstla.compile.nodes=2
 EXTENDS Naturals
 VARIABLE x

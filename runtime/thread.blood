@@ -22,6 +22,8 @@ pub const T_DAEMON: u32 = 7
 pub const T_TIMED: u32 = 8
 /// Words of its shadow stack.
 pub const T_ROOM: u32 = 9
+/// Whether the system has a thread for this place.
+pub const T_THERE: u32 = 10
 
 pub const FREE: u32 = 0
 pub const RUNNING: u32 = 1
@@ -46,7 +48,7 @@ pub const M_ONE: u32 = 0x08000000
 pub const M_WAITERS: u32 = 0x80000000
 
 pub struct Park {
-    /// Each thread waits at its own gate. There are four more, see below.
+    /// Each thread waits at its own gate. There are two more, see below.
     pub gates: Gates
     /// Threads that wait, in 64 queues by the object they wait for: first and last one, and a lock.
     pub heads: Vec<std.sync.Atomic<u32>>
@@ -57,15 +59,11 @@ pub struct Park {
 }
 /// Nobody ever opens this gate: for short waits.
 pub const GATE_NEVER: u32 = THREADS
-/// Opens for each new thread.
-pub const GATE_START: u32 = THREADS + 1
 /// Opens when only daemon threads are left.
-pub const GATE_IDLE: u32 = THREADS + 2
-/// Opens when the main thread runs.
-pub const GATE_BEGUN: u32 = THREADS + 3
+pub const GATE_IDLE: u32 = THREADS + 1
 pub fn Park.new() -> Park {
     Park {
-        gates: Gates.new((THREADS + 4).to_u64())
+        gates: Gates.new((THREADS + 2).to_u64())
         heads: Vec.zeroed_atomic_u32(64)
         tails: Vec.zeroed_atomic_u32(64)
         locks: Vec.zeroed_atomic_u32(1024)
@@ -330,7 +328,7 @@ pub fn shadow(deep: u64) -> u32 { std.num.max<u64>(STACK_WORDS.to_u64(), std.num
 
 pub fn Thread.currentThread(vm: VM, mut th: Th) -> Thread needs { Os } { Thread { r: vm.ld(THREAD_TABLE + th.id * T_WORDS + T_OBJ) } }
 
-/// Asks for a thread that runs `Thread.main`. False if there are too many.
+/// Starts a thread that runs `Thread.main`. False if there are too many.
 @overflow(wrap) pub fn Thread.start0(this: Thread, daemon: bool, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     let id: u32 = 2
     while id < THREADS && (vm.t(id, T_STATE) != FREE || !vm.cas(THREAD_TABLE + id * T_WORDS + T_STATE, FREE, OUTSIDE)) { id += 1 }
@@ -351,8 +349,11 @@ pub fn Thread.currentThread(vm: VM, mut th: Th) -> Thread needs { Os } { Thread 
     vm.setT(id, T_OBJ, this.r)
     vm.setT(id, T_DAEMON, if daemon { 1 } else { 0 })
     if !daemon { let _ = vm.add(G_USERS, 1) }
-    vm.fork(id)
-    true
+    if vm.fork(id) { return true }
+    vm.setT(id, T_OBJ, 0)
+    vm.setT(id, T_STATE, FREE)
+    if !daemon && vm.sub(G_USERS, 1) == 1 { vm.release(GATE_IDLE) }
+    false
 }
 
 /// What a new thread does.

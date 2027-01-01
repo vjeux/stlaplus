@@ -35,5 +35,5 @@ public class Steps {
     String en = "ENABLED (x' = 1 /\\ y' \\in 0..1 /\\ out' = 0 /\\ " + b(2, here) + ")"; step = false; t.append("Inv == (" + b(2, here) + ") \\/ TRUE\n"); step = true; t.append("Con == (" + b(1, here) + ") \\/ TRUE\nStep == [][(" + b(1, here) + ") \\/ TRUE]_" + of("vars", "x") + "\n");
     t.append("Init == x = 0 /\\ y \\in 0..1 /\\ out = <<>>\nNext == x < 3" + a + (p(2) ? " /\\ (" + en + " \\/ TRUE)" : "") + "\n====\n"); String cfg = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n"; if (p(2)) cfg += "INVARIANT Inv\n"; if (p(3)) cfg += "ACTION_CONSTRAINT Con\n"; if (p(3)) cfg += "PROPERTY Step\n"; Files.writeString(dir.resolve(m + ".tla"), t); Files.writeString(dir.resolve(m + ".cfg"), cfg);
   }
-  public static void main(String[] a) throws Exception { Path d = Path.of(a[0]); Files.createDirectories(d); long seed = Long.parseLong(a[1]); int n = Integer.parseInt(a[2]); for (int i = 0; i < n; i++) new Steps(new Random(seed * 1000003 + i)).model(d, "S" + seed + "_" + i); }
+  public static void main(String[] a) throws Exception { Path d = Path.of(a[0]); Files.createDirectories(d); long seed = Long.parseLong(a[1]); int n = Integer.parseInt(a[2]); for (int i = 0; i < n; i++) new Steps(new Random((seed * 1000003L + i) * 0x9E3779B97F4A7C15L)).model(d, "S" + seed + "_" + i); }
 }

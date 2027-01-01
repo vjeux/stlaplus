@@ -1229,7 +1229,7 @@ final class Store implements States {
     Set(Handful h) throws java.rmi.RemoteException { super(h.getConfiguration()); tlc = h; bits = h.getConfiguration().getFpBits(); }
     static FPSet of(FPSet s) throws java.rmi.RemoteException {
       if (!(s instanceof MultiFPSet)) return s;
-      for (FPSet x : ((MultiFPSet) s).getFPSets()) if (!(x instanceof MSBDiskFPSet)) return s;
+      for (FPSet x : ((MultiFPSet) s).getFPSets()) if (x.getClass() != MSBDiskFPSet.class) return s; // one of the user's that extends it has to be asked each time (`-Dtlc2.tool.fp.FPSet.impl=NAME`)
       return new Set((MultiFPSet) s);
     }
     public FPSet init(int n, String dir, String file) throws IOException { tlc.init(n, dir, file); return this; }

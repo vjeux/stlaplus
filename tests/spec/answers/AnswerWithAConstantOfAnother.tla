@@ -1,5 +1,5 @@
 ---- MODULE AnswerWithAConstantOfAnother ----
-\* TLC keeps CW as it was written until somebody asks how many members it has. Until then, FoldSet goes through it as it was written, with {3} first, and from then on in its order. CW stands in another definition, and in place of a constant.
+\* CV stands for CW, by the configuration. So TLC works the body of CW out anew each time that somebody asks for CV, and nobody ever lists what D sees: {3} stays the first member, also after CW itself is listed in the fourth state. No answer may be kept here that was made from the listed one.
 EXTENDS Integers, Sequences, FiniteSets, TLC, FiniteSetsExt
 CONSTANT CV
 VARIABLES n, out

@@ -11,12 +11,12 @@ public final class URI implements Comparable<URI>, java.io.Serializable {
   public URI(String str) throws URISyntaxException { this(str, false); }
   private URI(String s, boolean strict) throws URISyntaxException { new Parser(s, strict).parse(this); }
   public URI(String scheme, String host, String path, String fragment) throws URISyntaxException { this(scheme, null, host, -1, path, null, fragment); }
-  public URI(String scheme, String authority, String path, String query, String fragment) throws URISyntaxException { this(join(scheme, authority == null ? null : quote(authority, ALNUM + MARKS + PUNCT + "@[]"), path, query, fragment)); }
+  public URI(String scheme, String authority, String path, String query, String fragment) throws URISyntaxException { this(join(scheme, authority == null ? null : quote(authority, QUOTED_AUTHORITY), path, query, fragment)); }
   public URI(String scheme, String userInfo, String host, int port, String path, String query, String fragment) throws URISyntaxException {
-    this(join(scheme, host == null ? null : (userInfo == null ? "" : quote(userInfo, ALNUM + MARKS + PUNCT) + "@") + (host.indexOf(':') >= 0 && !host.startsWith("[") && !host.endsWith("]") ? "[" + host + "]" : host) + (port < 0 ? "" : ":" + port), path, query, fragment), true);
+    this(join(scheme, host == null ? null : (userInfo == null ? "" : quote(userInfo, QUOTED_USER) + "@") + (host.indexOf(':') >= 0 && !host.startsWith("[") && !host.endsWith("]") ? "[" + host + "]" : host) + (port < 0 ? "" : ":" + port), path, query, fragment), true);
   }
   private static String join(String scheme, String authority, String path, String query, String fragment) throws URISyntaxException {
-    String s = (scheme == null ? "" : scheme + ":") + (authority == null ? "" : "//" + authority) + (path == null ? "" : quote(path, PATH)) + (query == null ? "" : "?" + quote(query, URIC)) + (fragment == null ? "" : "#" + quote(fragment, URIC));
+    String s = (scheme == null ? "" : scheme + ":") + (authority == null ? "" : "//" + authority) + (path == null ? "" : quote(path, PATHS)) + (query == null ? "" : "?" + quote(query, URICS)) + (fragment == null ? "" : "#" + quote(fragment, URICS));
     if (scheme != null && path != null && !path.isEmpty() && path.charAt(0) != '/') throw new URISyntaxException(s, "Relative path in absolute URI");
     return s;
   }
@@ -26,13 +26,28 @@ public final class URI implements Comparable<URI>, java.io.Serializable {
 
   private static final String DIGITS = "0123456789", HEX = DIGITS + "abcdefABCDEF", ALPHA = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", ALNUM = DIGITS + ALPHA;
   private static final String MARKS = "-_.!~*'()", PUNCT = ",;:$&+=", PATH = ALNUM + MARKS + ":@&=+$,;/", URIC = ALNUM + MARKS + PUNCT + "?/[]@", SERVER = ALNUM + "-_.!~*'();:&=+$,@[]";
+  /** Two words with a bit for each character of a list. All of them are ASCII. */
+  private static long[] bits(String s) { long[] r = new long[2]; for (int i = 0; i < s.length(); i++) r[s.charAt(i) >> 6] |= 1L << s.charAt(i); return r; }
+  private static boolean in(char c, long[] ok) { return c < 128 && (ok[c >> 6] >>> c & 1) != 0; }
+  private static final long[] DIGIT = bits(DIGITS), HEXES = bits(HEX), LETTERS = bits(ALPHA), NAMES = bits(ALNUM), SCHEME = bits(ALNUM + "+-."), PATHS = bits(PATH), URICS = bits(URIC), HOSTS = bits(SERVER), HOSTS_ESCAPED = bits(SERVER + "%"),
+      AUTHORITY = bits(ALNUM + MARKS + "$,;:@&=+"), USER = bits(ALNUM + MARKS + ";:&=+$,"), SCOPE = bits(ALNUM + "_."), DASHED = bits(ALNUM + "-"), DOTTED = bits(DIGITS + "."), QUOTED_USER = bits(ALNUM + MARKS + PUNCT), QUOTED_AUTHORITY = bits(ALNUM + MARKS + PUNCT + "@[]");
   private static boolean other(char c) { return c > 128 && !Character.isSpaceChar(c) && !Character.isISOControl(c); }
-  private static String quote(String s, String ok) {
-    StringBuilder b = new StringBuilder();
-    for (int i = 0; i < s.length(); i++) {
+  private static String quote(String s, long[] ok) {
+    int k = 0; while (k < s.length() && in(s.charAt(k), ok)) k++; if (k == s.length()) return s;
+    StringBuilder b = new StringBuilder(s.length() + 16).append(s, 0, k);
+    for (int i = k; i < s.length(); i++) {
       char c = s.charAt(i);
-      if (c < 128 ? ok.indexOf(c) >= 0 : other(c)) b.append(c); else escape(b, s.substring(i, i + 1));
+      if (c < 128 ? in(c, ok) : other(c)) b.append(c); else escape(b, s.substring(i, i + 1));
     }
+    return b.toString();
+  }
+  /** What stands in the path of a file's address as it is: all that can be seen, but for these. */
+  private static final long[] FILES = {~0L << 33 & ~(1L << '"' | 1L << '%' | 1L << '<' | 1L << '>' | 1L << '?' | 1L << '#'), ~0L >>> 1 & ~(1L << '[' | 1L << ']' | 1L << '^' | 1L << '`' | 1L << '{' | 1L << '|' | 1L << '}' | 1L << '\\')};
+  /** The path of a file for an address: each byte that may not stand there as `%` and two digits. */
+  static String file(String s) {
+    int k = 0; while (k < s.length() && in(s.charAt(k), FILES)) k++; if (k == s.length()) return s;
+    StringBuilder b = new StringBuilder(s.length() + 16).append(s, 0, k);
+    for (byte x : s.substring(k).getBytes(StandardCharsets.UTF_8)) if (x >= 0 && in((char) x, FILES)) b.append((char) x); else b.append('%').append("0123456789ABCDEF".charAt(x >> 4 & 15)).append("0123456789ABCDEF".charAt(x & 15));
     return b.toString();
   }
   private static void escape(StringBuilder b, String s) { for (byte x : s.getBytes(StandardCharsets.UTF_8)) b.append('%').append("0123456789ABCDEF".charAt(x >> 4 & 15)).append("0123456789ABCDEF".charAt(x & 15)); }
@@ -47,17 +62,17 @@ public final class URI implements Comparable<URI>, java.io.Serializable {
     /** The place of the first of some characters, or the end. */
     private int find(int i, int to, String stop) { while (i < to && stop.indexOf(input.charAt(i)) < 0) i++; return i; }
     /** The end of the characters that are fine. With `more` these are also escaped and other ones. */
-    private int span(int i, int to, String ok, boolean more) throws URISyntaxException {
+    private int span(int i, int to, long[] ok, boolean more) throws URISyntaxException {
       while (i < to) {
         char c = input.charAt(i);
-        if (ok.indexOf(c) >= 0) i++;
-        else if (more && c == '%') { if (i + 3 > to || HEX.indexOf(input.charAt(i + 1)) < 0 || HEX.indexOf(input.charAt(i + 2)) < 0) throw bad("Malformed escape pair", i); i += 3; }
+        if (in(c, ok)) i++;
+        else if (more && c == '%') { if (i + 3 > to || !in(input.charAt(i + 1), HEXES) || !in(input.charAt(i + 2), HEXES)) throw bad("Malformed escape pair", i); i += 3; }
         else if (more && other(c)) i++;
         else break;
       }
       return i;
     }
-    private void check(int i, int to, String ok, boolean more, String what) throws URISyntaxException { i = span(i, to, ok, more); if (i < to) throw bad("Illegal character in " + what, i); }
+    private void check(int i, int to, long[] ok, boolean more, String what) throws URISyntaxException { i = span(i, to, ok, more); if (i < to) throw bad("Illegal character in " + what, i); }
 
     void parse(URI u) throws URISyntaxException {
       n = input.length();
@@ -65,15 +80,15 @@ public final class URI implements Comparable<URI>, java.io.Serializable {
       int p = 0, k = find(0, n, "/?#:"), from = 0;
       if (at(k, n, ':')) {
         if (k == 0) throw bad("Expected scheme name", 0);
-        check(0, 1, ALPHA, false, "scheme name");
-        check(1, k, ALNUM + "+-.", false, "scheme name");
+        check(0, 1, LETTERS, false, "scheme name");
+        check(1, k, SCHEME, false, "scheme name");
         u.scheme = input.substring(0, k);
         from = p = k + 1;
         if (at(p, n, '/')) p = levels(u, p);
-        else { k = find(p, n, "#"); if (k <= p) throw bad("Expected scheme-specific part", p); check(p, k, URIC, true, "opaque part"); p = k; }
+        else { k = find(p, n, "#"); if (k <= p) throw bad("Expected scheme-specific part", p); check(p, k, URICS, true, "opaque part"); p = k; }
       } else p = levels(u, 0);
       u.part = input.substring(from, p);
-      if (at(p, n, '#')) { check(p + 1, n, URIC, true, "fragment"); u.fragment = input.substring(p + 1); }
+      if (at(p, n, '#')) { check(p + 1, n, URICS, true, "fragment"); u.fragment = input.substring(p + 1); }
     }
     private int levels(URI u, int p) throws URISyntaxException {
       if (at(p, n, '/') && at(p + 1, n, '/')) {
@@ -82,16 +97,16 @@ public final class URI implements Comparable<URI>, java.io.Serializable {
         if (k > p) { authority(u, p, k); p = k; } else if (k == n) throw bad("Expected authority", p);
       }
       int k = find(p, n, "?#");
-      check(p, k, PATH, true, "path");
+      check(p, k, PATHS, true, "path");
       u.path = input.substring(p, k);
       p = k;
-      if (at(p, n, '?')) { k = find(++p, n, "#"); check(p, k, URIC, true, "query"); u.query = input.substring(p, k); p = k; }
+      if (at(p, n, '?')) { k = find(++p, n, "#"); check(p, k, URICS, true, "query"); u.query = input.substring(p, k); p = k; }
       return p;
     }
     /** A server, or else any name. */
     private void authority(URI u, int p, int to) throws URISyntaxException {
-      boolean server = span(p, to, at(p, to, ']') ? SERVER : SERVER + "%", true) == to;
-      int bad = span(p, to, ALNUM + MARKS + "$,;:@&=+", true);
+      boolean server = span(p, to, at(p, to, ']') ? HOSTS : HOSTS_ESCAPED, true) == to;
+      int bad = span(p, to, AUTHORITY, true);
       boolean name = bad == to;
       URISyntaxException e = null;
       if (server) try { int k = server(u, p, to); if (k < to) throw bad("Expected end of authority", k); u.authority = input.substring(p, to); return; } catch (URISyntaxException x) { u.user = u.host = null; u.port = -1; e = x; }
@@ -101,18 +116,18 @@ public final class URI implements Comparable<URI>, java.io.Serializable {
     }
     private int server(URI u, int p, int to) throws URISyntaxException {
       int k = find(p, to, "@");
-      if (k < to) { check(p, k, ALNUM + MARKS + ";:&=+$,", true, "user info"); u.user = input.substring(p, k); p = k + 1; }
+      if (k < to) { check(p, k, USER, true, "user info"); u.user = input.substring(p, k); p = k + 1; }
       if (at(p, to, '[')) {
         k = find(++p, to, "]");
         if (k == p || k == to) throw bad("Expected closing bracket for IPv6 address", k);
         int s = find(p, k, "%");
         six(p, s);
-        if (s < k) { if (s + 1 == k) throw bad("scope id expected", -1); check(s + 1, k, ALNUM + "_.", false, "scope id"); }
+        if (s < k) { if (s + 1 == k) throw bad("scope id expected", -1); check(s + 1, k, SCOPE, false, "scope id"); }
         u.host = input.substring(p - 1, k + 1);
         p = k + 1;
       } else { k = four(p, to); if (k <= p) k = name(p, to); u.host = input.substring(p, k); p = k; }
       if (at(p, to, ':') && ++p < to) {
-        check(p, to, DIGITS, false, "port number");
+        check(p, to, DIGIT, false, "port number");
         try { u.port = Integer.parseInt(input.substring(p, to)); } catch (NumberFormatException e) { throw bad("Malformed port number", p); }
         p = to;
       }
@@ -122,7 +137,7 @@ public final class URI implements Comparable<URI>, java.io.Serializable {
     /** The end of an IPv4 address, or -1. */
     private int four(int p, int to) throws URISyntaxException {
       for (int i = 0; i < 4; i++) {
-        int k = span(p, to, DIGITS, false);
+        int k = span(p, to, DIGIT, false);
         if (k <= p || k - p > 9 || Integer.parseInt(input.substring(p, k)) > 255) return -1;
         p = k;
         if (i < 3) { if (!at(p, to, '.')) return -1; p++; }
@@ -132,18 +147,18 @@ public final class URI implements Comparable<URI>, java.io.Serializable {
     private int name(int start, int to) throws URISyntaxException {
       int p = start, last = -1;
       while (p < to) {
-        int k = span(p, to, ALNUM, false);
+        int k = span(p, to, NAMES, false);
         if (k == p) break;
         last = p;
         p = k;
-        k = span(p, to, ALNUM + "-", false);
+        k = span(p, to, DASHED, false);
         if (k > p) { if (input.charAt(k - 1) == '-') throw bad("Illegal character in hostname", k - 1); p = k; }
         if (!at(p, to, '.')) break;
         p++;
       }
       if (p < to && !at(p, to, ':')) throw bad("Illegal character in hostname", p);
       if (last < 0) throw bad("Expected hostname", start);
-      if (last > start && ALPHA.indexOf(input.charAt(last)) < 0) throw bad("Illegal character in hostname", last);
+      if (last > start && !in(input.charAt(last), LETTERS)) throw bad("Illegal character in hostname", last);
       return p;
     }
     private int bytes; // of an IPv6 address
@@ -172,12 +187,12 @@ public final class URI implements Comparable<URI>, java.io.Serializable {
       bytes += 4;
       return p;
     }
-    private boolean dotted(int p, int to) throws URISyntaxException { return p < to && span(p, to, DIGITS + ".", false) == to; }
+    private boolean dotted(int p, int to) throws URISyntaxException { return p < to && span(p, to, DOTTED, false) == to; }
     private int last(int p, int to) throws URISyntaxException {
       if (!dotted(p, to)) throw bad("Expected IPv4 address", p);
       int k;
       for (int i = 0; i < 4; i++) {
-        k = span(p, to, DIGITS, false);
+        k = span(p, to, DIGIT, false);
         if (k <= p || k - p > 9 || Integer.parseInt(input.substring(p, k)) > 255) throw bad("Malformed IPv4 address", p);
         p = k;
         if (i < 3) { if (!at(p, to, '.')) throw bad("Malformed IPv4 address", p); p++; }
@@ -187,13 +202,13 @@ public final class URI implements Comparable<URI>, java.io.Serializable {
     }
     /** The end of the groups from `p` on, or `p` if there is none. One that is followed by a dot is part of an IPv4 address. */
     private int groups(int p, int to) throws URISyntaxException {
-      int k = span(p, to, HEX, false);
+      int k = span(p, to, HEXES, false);
       if (k == p || at(k, to, '.')) return p;
       if (k > p + 4) throw bad("IPv6 hexadecimal digit sequence too long", p);
       bytes += 2;
       for (p = k; p < to && at(p, to, ':') && !at(p + 1, to, ':'); p = k) {
         int q = p + 1;
-        k = span(q, to, HEX, false);
+        k = span(q, to, HEXES, false);
         if (k == q) throw bad("Expected digits for an IPv6 address", q);
         if (at(k, to, '.')) return p;
         if (k > q + 4) throw bad("IPv6 hexadecimal digit sequence too long", q);
