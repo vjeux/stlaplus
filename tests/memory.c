@@ -1,4 +1,4 @@
-// Checks runtime/native/memory.c: clang -O2 -march=native tests/memory.c -o /tmp/memory && /tmp/memory
+// Checks runtime/native/memory.c: cc -O2 -march=native tests/memory.c runtime/native/system.c -lm -o memory && ./memory
 //
 // Copies with all lengths up to 80 elements and all distances up to 90 in both directions, from all places in a word and more,
 // and some long ones, against copies made one element at a time by way of another buffer. Everything around the target has to stay
@@ -26,8 +26,7 @@ static void check(void (*copy)(size_t, size_t, size_t), size_t size, size_t to, 
 }
 
 int main(void) {
-  char *first = calloc((size_t) 1 << 34, 4);
-  if (!first || first != heap || stla_commit(ROOM)) { puts("no memory"); return 1; }
+  if (stla_reserve((size_t) 1 << 36, ROOM) || stla_commit(ROOM)) { puts("no memory"); return 1; }
   void (*copies[])(size_t, size_t, size_t) = {stla_copy8, stla_copy16, stla_copy32};
   for (int k = 0; k < 3; k++)
     for (size_t place = 100; place < 116; place++)
@@ -55,6 +54,5 @@ int main(void) {
       count++;
       if (memcmp(want, heap, 500)) { printf("wrong: put %zu %u\n", at, v); return 1; }
     }
-  free(first);
   printf("%llu checks, all right\n", (unsigned long long) count);
 }

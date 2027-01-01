@@ -58,6 +58,7 @@ public final class Levels implements ToolGlobals {
     }
   }
   private int appl(OpApplNode e) {
+    if (e.plain() != null && e.valued(tool)) return 0;
     SymbolNode n = e.getOperator(); UniqueString name = n.getName(); int op = BuiltInOPs.getOpCode(name);
     if (BuiltInOPs.isTemporal(op)) return 3; if (BuiltInOPs.isAction(op)) return 2; if (op == OPCODE_enabled) return 1;
     // TLC looks at the arguments first, but doesn't take what it finds there. So nothing in them counts, and they must not bring this definition into a ring.

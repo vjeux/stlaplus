@@ -210,6 +210,15 @@ public class SyntaxTreeNode implements TreeNode, SyntaxTreeConstants,
     zero = nullArray; one = nullArray;
   }
 
+  /** sTLA+: in place of the heirs of a node that only makes them when somebody asks, see `Plain`. */
+  private static final SyntaxTreeNode[] LATER = new SyntaxTreeNode[0];
+  SyntaxTreeNode(final UniqueString fn, final int kind, final Plain.Piece p) {
+    this.kind = kind; image = SyntaxNodeImage[ kind ]; zero = LATER; fileName = fn; beginLine = p.beginLine; beginColumn = p.beginColumn; endLine = p.endLine; endColumn = p.endColumn;
+  }
+  SyntaxTreeNode[] heirsNow() { throw new IllegalStateException(); }
+  final void mine(final SyntaxTreeNode[] l) { for (SyntaxTreeNode n : l) n.parent = this; }
+  final void comes(final String[] comments) { preComment = comments; }
+
   public SyntaxTreeNode( UniqueString fn ) {
     kind = 0; 
     image = fn;
@@ -368,7 +377,7 @@ public class SyntaxTreeNode implements TreeNode, SyntaxTreeConstants,
   private static Token nullToken = new Token();
 
 
-  private final String[] comments( Token t ) {
+  static final String[] comments( Token t ) {
      Token nextPre  = nullToken;
      int cPre = 0;
 
@@ -406,7 +415,7 @@ public class SyntaxTreeNode implements TreeNode, SyntaxTreeConstants,
   public final SyntaxTreeNode[] getHeirs() {
     // sTLA+: nobody writes into this array, so it needs no copy.
     if (zero == null) return one == null ? nullArray : one;
-    if (one == null) return zero;
+    if (one == null) return zero == LATER ? heirsNow() : zero;
     SyntaxTreeNode[] result = new SyntaxTreeNode[zero.length + one.length];
     System.arraycopy(zero, 0, result, 0, zero.length);
     System.arraycopy(one, 0, result, zero.length, one.length);
@@ -430,10 +439,11 @@ public class SyntaxTreeNode implements TreeNode, SyntaxTreeConstants,
 
   public final SyntaxTreeNode first() {
     //System.out.println( image);
-    if (zero != null) return zero[0]; else return one[0]; 
+    return getHeirs()[0]; 
   }
   
 	public String getHumanReadableImage() {
+		final SyntaxTreeNode[] zero = this.zero == LATER ? heirsNow() : this.zero;
 		if (zero != null && zero.length > 0) {
 			final StringBuffer buf = new StringBuffer(zero.length);
 			for (SyntaxTreeNode z : zero) {
@@ -543,7 +553,7 @@ public class SyntaxTreeNode implements TreeNode, SyntaxTreeConstants,
 
   public final tla2sany.st.TreeNode[] one() { return one; }
 
-  public final tla2sany.st.TreeNode[] zero() { return zero; }
+  public final tla2sany.st.TreeNode[] zero() { return zero == LATER ? heirsNow() : zero; }
 
   /*************************************************************************
   * Aha! This seems to prove that whenever a node may start with "LOCAL",  *

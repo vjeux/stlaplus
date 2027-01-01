@@ -42,7 +42,7 @@ final class Large {
     n++;
     switch (e.getKind()) {
       case ASTConstants.OpApplKind: {
-        OpApplNode a = (OpApplNode) e; name(a.getOperator()); for (ExprOrOpArgNode x : a.getArgs()) add(x); if (a.getBdedQuantBounds() != null) for (ExprNode x : a.getBdedQuantBounds()) add(x); return;
+        OpApplNode a = (OpApplNode) e; if (a.plain() != null) { n += a.plain().nodes - 1; return; } name(a.getOperator()); for (ExprOrOpArgNode x : a.getArgs()) add(x); if (a.getBdedQuantBounds() != null) for (ExprNode x : a.getBdedQuantBounds()) add(x); return;
       }
       case ASTConstants.LetInKind: add(((LetInNode) e).getBody()); return; // its definitions come where somebody uses them
       case ASTConstants.SubstInKind: for (Subst s : ((SubstInNode) e).getSubsts()) add(s.getExpr()); add(((SubstInNode) e).getBody()); return;

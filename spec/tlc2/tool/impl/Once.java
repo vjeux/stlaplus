@@ -76,7 +76,7 @@ public final class Once {
         case ASTConstants.OpApplKind: break;
         default: return;
       }
-      OpApplNode a = (OpApplNode) e; SymbolNode n = a.getOperator(); Object v = BuiltInOPs.getOpCode(n.getName()) != 0 ? null : tool.lookup(n, Context.Empty, false);
+      OpApplNode a = (OpApplNode) e; if (a.plain() != null) return; SymbolNode n = a.getOperator(); Object v = BuiltInOPs.getOpCode(n.getName()) != 0 ? null : tool.lookup(n, Context.Empty, false);
       if (v instanceof OpDefNode && BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0) {
         if (a.getLevel() == LevelConstants.VariableLevel && !plain(((OpDefNode) v).getBody()) && own(a, new ArrayDeque<>(), false) && stla.spec.Engine.still(tool, a)) { a.setToolObject(ID, new Once(tool.getId())); return; }
         walk(((OpDefNode) v).getBody());
@@ -102,7 +102,7 @@ public final class Once {
           r &= own(((LetInNode) e).getBody(), l, at); while (l.size() > k) l.pop(); return r;
         }
         case ASTConstants.OpApplKind: {
-          OpApplNode a = (OpApplNode) e; int op = BuiltInOPs.getOpCode(a.getOperator().getName()); if (op == 0 && !name(a.getOperator(), l)) return false; if (op == OPCODE_uc || op == OPCODE_ue || op == OPCODE_uf) return false;
+          OpApplNode a = (OpApplNode) e; if (a.plain() != null) return true; int op = BuiltInOPs.getOpCode(a.getOperator().getName()); if (op == 0 && !name(a.getOperator(), l)) return false; if (op == OPCODE_uc || op == OPCODE_ue || op == OPCODE_uf) return false;
           if (a.getBdedQuantBounds() != null) for (ExprNode x : a.getBdedQuantBounds()) if (!own(x, l, at)) return false;
           int k = l.size(); if (a.getBdedQuantSymbolLists() != null) for (FormalParamNode[] q : a.getBdedQuantSymbolLists()) for (FormalParamNode p : q) l.push(p);
           if (a.getUnbdedQuantSymbols() != null) for (FormalParamNode p : a.getUnbdedQuantSymbols()) l.push(p);

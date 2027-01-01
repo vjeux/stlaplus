@@ -47,7 +47,7 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
   // place under a lock. A method that reads them unsorted reads snapshot().
   private volatile boolean isNorm;
   /** sTLA+: see {@link Itself}. */
-  transient boolean whole, plain, right;
+  transient boolean plain, right; transient int whole;
   /** sTLA+: see `Among`. */ transient byte sure;
 //  private int[] indexTbl;  // speed up function application
   public static final Value EmptyFcn = new FcnRcdValue(new Value[0], new Value[0], true);
@@ -67,7 +67,7 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
     this.values = values;
     this.intv = null;
     this.isNorm = isNorm;
-    if (domain.length > 0) note(domain, isNorm); // sTLA+
+    if (domain != null && domain.length > 0) note(domain, isNorm); // sTLA+
 //    this.indexTbl = null;
   }
 

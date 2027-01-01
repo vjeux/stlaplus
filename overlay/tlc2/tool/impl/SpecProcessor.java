@@ -54,6 +54,7 @@ import tla2sany.output.SanyOutput;
 import tla2sany.output.SilentSanyOutput;
 import tla2sany.output.SimpleSanyOutput;
 import tla2sany.parser.ParseException;
+import tla2sany.parser.Plain;
 import tla2sany.parser.SyntaxTreeNode;
 import tla2sany.parser.TLAplusParser;
 import tla2sany.semantic.APSubstInNode;
@@ -2095,6 +2096,13 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
      * Yuan claims that this is the only method in TLC that has to find all   *
      * the nodes in such a way.                                               *
      *************************************************************************/
+    /** sTLA+: the same for a piece of plain data: the numbers and strings in it get their values if somebody ever asks for them, see `OpApplNode.parts`. TRUE and FALSE are symbols that all have together, so these get theirs now. */
+    private boolean plain(final OpApplNode e, final Plain p, final Defns d) {
+        if (p == null || !e.value(toolId)) return false;
+        for (final String s : new String[] {(p.bits & Plain.TRUE) != 0 ? "TRUE" : null, (p.bits & Plain.FALSE) != 0 ? "FALSE" : null}) if (s != null) { final SymbolNode n = p.symbols.getSymbol(UniqueString.uniqueStringOf(s)); final Object v = d.get(n.getName()); if (v != null) n.setToolObject(toolId, v); }
+        return true;
+    }
+
     private final void processConstants(final SemanticNode expr, final Defns d)
     {
         switch (expr.getKind()) {
@@ -2139,6 +2147,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
         }
         case OpApplKind: {
             OpApplNode expr1 = (OpApplNode) expr;
+            if (expr1.plain() != null && this.plain(expr1, expr1.plain(), d)) return; // sTLA+
             SymbolNode opNode = expr1.getOperator();
             Object val = d.get(opNode.getName());
             if (val != null)

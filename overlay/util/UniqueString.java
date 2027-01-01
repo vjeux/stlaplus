@@ -280,6 +280,20 @@ public final class UniqueString implements Serializable
     }
 
     /**
+     * sTLA+: a string that somebody asks for again and again. It is only looked up the first time, and once more if the table has changed. It gets its number when somebody asks for the first time, not earlier: these numbers have an order.
+     */
+    public static final class Kept {
+        private final String s;
+        private volatile Found found;
+        private static final class Found { final UniqueString is; final int turn; Found(UniqueString u, int t) { is = u; turn = t; } }
+        public Kept(String s) { this.s = s; }
+        public UniqueString get() {
+            Found f = found; final int now = InternTable.turn(); if (f != null && f.turn == now) return f.is;
+            f = new Found(uniqueStringOf(s), now); if (now == InternTable.turn()) found = f; return f.is;
+        }
+    }
+
+    /**
      * Returns a unique object associated with string str.  That is,
      * the first time uniqueStringOf("foo") is called, it returns a
      * new object o.  Subsequent invocations of uniqueStringOf("foo")

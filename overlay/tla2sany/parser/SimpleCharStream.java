@@ -119,6 +119,8 @@ public class SimpleCharStream
   /** The text for a lexer that wants to look at more than one character; `size()` of them count, and none may be changed. */
   final char[] text() { if (text == null) read(); return text; }
   final int size() { return size; }
+  /** The same text from its beginning, for another lexer. */
+  final SimpleCharStream again() { text(); SimpleCharStream s = new SimpleCharStream((Reader) null); s.text = text; s.size = size; return s; }
   /** The next character is the one behind the place `p`. */
   final void goTo(int p) { bufpos = p; }
 

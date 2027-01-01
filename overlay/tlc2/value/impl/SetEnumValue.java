@@ -37,7 +37,7 @@ implements Enumerable, Reducible {
   /** sTLA+: for whoever looks for many values while nobody has sorted the members, see {@link Sought}. */
   private transient volatile Sought sought;
   /** sTLA+: see {@link Itself}. */
-  transient boolean whole, plain, right;
+  transient boolean plain, right; transient int whole;
 public static final SetEnumValue EmptySet = new SetEnumValue(new ValueVec(0), true);
   /* Constructor */
   public SetEnumValue(Value[] elems, boolean isNorm) {
@@ -174,9 +174,14 @@ public static final SetEnumValue EmptySet = new SetEnumValue(new ValueVec(0), tr
       return elems.search(elem, isNorm);
     }
     catch (RuntimeException | OutOfMemoryError e) {
-      if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
-      else { throw e; }
+      final RuntimeException x = this.elems == null ? this.listless(elem) : null; // sTLA+
+      if (hasSource()) { throw FingerprintException.getNewHead(this, x != null ? x : e); }
+      else { if (x != null) throw x; throw e; }
     }
+  }
+  /** sTLA+: an operator of the user's can make a set without a list. TLC fails there, and Java's text says what TLC calls first. */
+  private final RuntimeException listless(final Value elem) {
+    try { this.elems.search(elem, this.isNorm); } catch (NullPointerException x) { return x; } return null;
   }
 
   @Override

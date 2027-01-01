@@ -22,7 +22,7 @@ final class Sought {
   }
   /** The members of these listed sets, each of them once, in the order in which TLC finds them. Null if TLC has to do it in its own way. */
   static ValueVec union(final ValueVec sets) {
-    long n = 0; for (int i = 0; i < sets.size(); i++) n += ((SetEnumValue) sets.elementAt(i)).elems.size(); if (n < 100 || n > 1 << 28 || off()) return null;
+    long n = 0; for (int i = 0; i < sets.size(); i++) { final ValueVec l = ((SetEnumValue) sets.elementAt(i)).elems; if (l == null) return null; n += l.size(); } if (n < 100 || n > 1 << 28 || off()) return null;
     final Table t = new Table((int) n); for (int i = 0; i < sets.size(); i++) { final ValueVec l = ((SetEnumValue) sets.elementAt(i)).elems; for (int j = 0; j < l.size(); j++) if (!t.fits(l.elementAt(j))) return null; }
     final ValueVec r = new ValueVec(); for (int i = 0; i < sets.size(); i++) { final ValueVec l = ((SetEnumValue) sets.elementAt(i)).elems; for (int j = 0; j < l.size(); j++) if (t.add(l.elementAt(j))) r.addElement(l.elementAt(j)); } return r;
   }

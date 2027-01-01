@@ -31,7 +31,7 @@ import util.Assert;
 public class TupleValue extends Value implements FunctionValue, ITupleValue {
   public final Value[] elems;          // the elements of this tuple.
   /** sTLA+: see {@link Itself}. */
-  transient boolean whole, plain, right;
+  transient boolean plain, right; transient int whole;
   public static final TupleValue EmptyTuple = new TupleValue(new Value[0]);
 
   /* Constructor */

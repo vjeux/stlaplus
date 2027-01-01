@@ -31,6 +31,12 @@ public final class Lasting {
     n = before = k;
   }
 
+  /**
+   * From now on all elements of this array are null after each collection that goes through everything, so also before anybody hears that there is no memory. It is for answers that somebody can work out again. The other collections leave
+   * them alone. So whoever takes an element out has to look whether it is there, and may count on it only as long as he has it himself. The array itself is free again when nobody has it. False if there are too many such arrays: then this one is like any other.
+   */
+  public static boolean soft(Object[] a) { return Raw.soft(a); }
+
   /** Whether a specification is being read, see `Raw.reading`. */
   public static void reading(boolean on) { Raw.reading(on); }
 }

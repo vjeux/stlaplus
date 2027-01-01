@@ -64,7 +64,7 @@ final class Forms implements ToolGlobals {
   /** What this name stands for was found out while the constants got their values. */
   static void young(final SymbolNode n) { synchronized (SymbolNode.class) { names.add(n); } }
   /** A tool is ready. */
-  static void ready() { synchronized (SymbolNode.class) { for (final SymbolNode n : names) n.stands = null; for (final Expr e : early) e.form = 0; early = new ArrayList<>(); names = new ArrayList<>(); } }
+  static void ready() { Pieces.done(); synchronized (SymbolNode.class) { for (final SymbolNode n : names) n.stands = null; for (final Expr e : early) e.form = 0; early = new ArrayList<>(); names = new ArrayList<>(); } }
 
   /** The names of the first two parts, and the second one itself if it is a number that stands there. */
   private static void parts(final Tool t, final Expr e, final Expr[] l) { e.held = name(t, l[0]); e.also = l.length > 1 ? name(t, l[1]) : null; e.value = null; if (l.length == 2 && stands(t, e, l[1]) && !(e.value instanceof IntValue)) e.value = null; }

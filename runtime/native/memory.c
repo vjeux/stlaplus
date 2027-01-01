@@ -76,8 +76,18 @@ int stla_reserve(size_t most, size_t bytes) {
 }
 /// Gives memory behind the part that the program uses. Both numbers are multiples of a page.
 int stla_extend(size_t at, size_t bytes) { return at + bytes <= whole ? mprotect(heap + at, bytes, PROT_READ | PROT_WRITE) : -1; }
+#if defined(MADV_HUGEPAGE)
+/// So many bytes of the heap ask for large pages, see `stla_commit`.
+static size_t large;
+#endif
 /// Takes memory back that the program does not need. If the system refuses, the program has more than it should, and nothing else changes.
-void stla_give_back(size_t at, size_t bytes) { forget(heap + at, bytes); }
+void stla_give_back(size_t at, size_t bytes) {
+  forget(heap + at, bytes);
+#if defined(MADV_HUGEPAGE)
+  // The system looks for large pages of which only a part is used, and gives them the rest again. When the first part goes back, all of the heap has been used, so it hardly gets new pages after that.
+  if (large) { madvise(heap, large, MADV_NOHUGEPAGE); large = 0; }
+#endif
+}
 
 /// The native stack of threads that start from now on. Blood asks for 8 MiB for each, and it asks this function, which stands in front of the one of the
 /// C library.
@@ -172,8 +182,16 @@ size_t stla_fits(size_t bytes) {
   return PAGE;
 }
 
-/// Gives the first bytes of the heap memory.
-int stla_commit(size_t bytes) { return mprotect(heap, bytes, PROT_READ | PROT_WRITE); }
+/// Gives the first bytes of the heap memory, and asks for large pages there: the system clears one of 2 MB in half the time of the 512 small ones that would be in its place, and the processor finds an address in it faster. Many systems, Ubuntu too, only
+/// give them to those who ask. Where there are none, or the system refuses, nothing changes. Only the heap asks: a program uses little of a thread's stack, and gives parts of the blocks outside of the heap back. On ARM, a system can have pages of 64 KB, and
+/// its large ones have 512 MB then: that is too much for a small run.
+int stla_commit(size_t bytes) {
+  if (mprotect(heap, bytes, PROT_READ | PROT_WRITE)) return -1;
+#if defined(MADV_HUGEPAGE)
+  if (sysconf(_SC_PAGESIZE) == 4096 && !madvise(heap, bytes, MADV_HUGEPAGE)) large = bytes;
+#endif
+  return 0;
+}
 
 /// The processor that generated code is for: 1 for x86-64, 2 for ARM with 64 bits, 0 for others, which have none.
 int32_t stla_processor(void) {

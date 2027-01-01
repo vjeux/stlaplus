@@ -169,10 +169,12 @@ public final class Compare {
  * @tla          the body of M.tla, without its first and last line
  * @cfg          M.cfg
  * @file NAME    another file; those that end with .java are compiled first, against the tools
- * @run MAIN ARGUMENTS...     default: tlc2.TLC -fp 1 -seed 1 M; `{states}` is the directory that TLC has made below `states`
+ * @run MAIN ARGUMENTS...     default: tlc2.TLC -fp 1 -seed 1 M; `{states}` is the directory that TLC has made below `states`, `{trace}` the module that it has written for a trace
  * @in TEXT      input of the runs after it, with \n for the ends of lines
  * @cut FILE N   leaves the first N bytes of a file; a `*` in the name stands for one directory or a part of it
  * @put FILE TEXT, @remove FILE, @readonly FILE
+ * @exit N       the exit code that TLC itself has to have in the run before it. A specification with a mistake that nobody meant also prints the same with both programs, but never gets to what it is there for
+ * @says TEXT    some text that has to stand in what TLC itself has printed in the run before it, or in a file that it has written
  * </pre>
  */
 static void readCases(Path file, List<Case> out) throws IOException {
@@ -189,7 +191,7 @@ static void readCases(Path file, List<Case> out) throws IOException {
     } else if (l.matches("@(tla|cfg|file .*)")) {
       to = l.equals("@tla") ? "M.tla" : l.equals("@cfg") ? "M.cfg" : l.substring(6);
       c.files.put(to, l.equals("@tla") ? "---- MODULE M ----\n" : "");
-    } else if (l.matches("@(run|in|cut|put|remove|readonly) .*")) { c.steps.add(l.substring(1)); to = null; }
+    } else if (l.matches("@(run|in|cut|put|remove|readonly|exit|says) .*")) { c.steps.add(l.substring(1)); to = null; }
     else if (to != null) c.files.merge(to, l + "\n", String::concat);
   }
   for (Case k : out) if (k.files != null) {
@@ -288,10 +290,13 @@ static void tests(Path base, List<Case> out) throws IOException {
     Run r = new Run();
     StringBuilder s = new StringBuilder();
     String in = "";
+    int ended = 0, from = 0;
     for (String step : c.steps) {
       int k = step.indexOf(' ');
       String what = step.substring(0, k), rest = step.substring(k + 1);
       if (what.equals("in")) { in = rest.replace("\\n", "\n"); continue; }
+      if (what.equals("says")) { if (reference && s.indexOf(rest, from) < 0) s.append("---- TLC itself should have said ").append(rest).append(", so this case isn't what it is meant to be\n"); continue; }
+      if (what.equals("exit")) { if (reference && ended != Integer.parseInt(rest.trim())) s.append("---- TLC itself should have ended with exit code ").append(rest.trim()).append(", so this case isn't what it is meant to be\n"); continue; }
       if (!what.equals("run")) {
         String[] w = rest.split(" ", 2);
         if (what.equals("put") && !w[0].contains("*")) { Files.createDirectories(root.resolve(w[0]).getParent()); Files.writeString(root.resolve(w[0]), w[1].replace("\\n", "\n")); continue; }
@@ -307,6 +312,7 @@ static void tests(Path base, List<Case> out) throws IOException {
       List<String> l = command(reference);
       if (!extra.isEmpty()) rest = rest.replaceFirst("\\btlc2\\.TLC\\b", "tlc2.TLC " + String.join(" ", extra)); // --arg
       if (rest.contains("{states}")) { List<Path> d = find(root, "states/*"); rest = rest.replace("{states}", d.isEmpty() ? "none" : root.relativize(d.get(0)).toString()); }
+      if (rest.contains("{trace}")) { List<Path> d = find(root, "*_TTrace_*.tla"); rest = rest.replace("{trace}", d.isEmpty() ? "none" : d.get(0).getFileName().toString().replace(".tla", "")); }
       l.addAll(Arrays.asList(rest.trim().split("\\s+")));
       long t = System.nanoTime();
       Process p = new ProcessBuilder(l).directory(root.toFile()).redirectErrorStream(true).redirectOutput(text.toFile()).start();
@@ -314,7 +320,10 @@ static void tests(Path base, List<Case> out) throws IOException {
       r.late = !p.waitFor(reference ? timeout : 4 * timeout, TimeUnit.SECONDS);
       if (r.late) { p.destroyForcibly(); p.waitFor(); }
       r.seconds += (System.nanoTime() - t) / 1e9;
-      s.append("---- run ").append(step.substring(4)).append('\n').append(new String(Files.readAllBytes(text), StandardCharsets.UTF_8)).append("\nexit code ").append(r.late ? -1 : p.exitValue()).append('\n');
+      ended = r.late ? -1 : p.exitValue();
+      s.append("---- run ").append(step.substring(4)).append('\n');
+      from = s.length();
+      s.append(new String(Files.readAllBytes(text), StandardCharsets.UTF_8)).append("\nexit code ").append(r.late ? -1 : p.exitValue()).append('\n');
       Map<String, String> after = files(root);
       for (Map.Entry<String, String> e : after.entrySet()) if (!e.getValue().equals(before.get(e.getKey()))) s.append("---- file ").append(e.getKey()).append('\n').append(e.getValue()).append('\n');
       for (String e : before.keySet()) if (!after.containsKey(e)) s.append("---- removed ").append(e).append('\n');

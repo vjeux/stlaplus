@@ -55,6 +55,8 @@ pub struct Mem {
     pub room: Vec<std.sync.Atomic<u32>>
     /// Collect after this many allocations, and overwrite what is free: finds references that the collector cannot see.
     pub stress: u32
+    /// Arrays that lose their elements when a collection goes through everything, see `soften`. 0 is a free place.
+    pub soft: Vec<std.sync.Atomic<u32>>
     /// Objects and words of each class at the last collection, with `-Xheap`; else empty.
     pub counts: Vec<std.sync.Atomic<u32>>
 }
@@ -144,9 +146,12 @@ pub fn Mem.new(first: u32, size: u32, more: u32, stress: u32, count: bool, whole
         free: Vec.zeroed_atomic_u32(n)
         room: Vec.zeroed_atomic_u32(n)
         stress: stress
+        soft: Vec.zeroed_atomic_u32(SOFTS.to_u64())
         counts: Vec.zeroed_atomic_u32(if count { CLASS_COUNT.to_u64() * 2 } else { 0 })
     }
 }
+/// How many arrays `soften` takes: one for each thread that there can be.
+pub const SOFTS: u32 = THREADS
 /// The first collection comes after 512 MiB.
 pub const START_BUDGET: u32 = 134217728 / LINE
 
@@ -556,7 +561,10 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     r
 }
 /// For tests: whether a collection that has left out what is old has lost something. Goes through everything once more, with a table of its own: each object has to be old now, its lines have to count as used, and so do its words.
-@cold @overflow(wrap) pub fn VM.lossless(vm: VM) -> bool {
+@cold pub fn VM.lossless(vm: VM) -> bool { let n = vm.walk(); n != NO_WAY && n <= vm.ld64(G_WORDS) }
+pub const NO_WAY: u64 = 0xffffffffffffffff
+/// How many words all objects have that can be reached, or `NO_WAY` if one of them is lost.
+@cold @overflow(wrap) fn VM.walk(vm: VM) -> u64 {
     let seen: Vec<u32> = Vec.new()
     let i: u32 = 0
     while i < vm.ldv(G_TOP) * (BLOCK / 32) { seen.push(0); i += 1 }
@@ -567,7 +575,7 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
         work.truncate(work.len() - 1)
         if o < vm.start || ((seen[(o >> 5).to_u64()] >> (o & 31)) & 1) != 0 { continue }
         seen[(o >> 5).to_u64()] |= 1u32 << (o & 31)
-        if (vm.ld(o) & OLD_BITS) != vm.ld(G_LIVE) { return false }
+        if (vm.ld(o) & OLD_BITS) != vm.ld(G_LIVE) { return NO_WAY }
         let c = vm.cls(o)
         let n: u32 = 0
         if c >= CLASS_COUNT {
@@ -584,9 +592,34 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
         words += n.to_u64()
         if n >= LARGE && at(vm.gc.blocks, o / BLOCK) == B_LARGE { continue }
         let line = o / LINE
-        while line <= (o + n - 1) / LINE { if ((at(vm.gc.kept, line >> 5) >> (line & 31)) & 1) == 0 { return false }; line += 1 }
+        while line <= (o + n - 1) / LINE { if ((at(vm.gc.kept, line >> 5) >> (line & 31)) & 1) == 0 { return NO_WAY }; line += 1 }
     }
-    words <= vm.ld64(G_WORDS)
+    words
+}
+
+/// From now on this array loses its elements whenever a collection goes through everything, before that looks at anything. It's for answers that somebody can work out again: they may use memory, but nobody shall hear because of them that there is none.
+/// The other collections leave the elements alone. The array itself stays only as long as somebody has it. False if there are too many of these; then it's an array like any other. To say it twice changes nothing.
+@overflow(wrap) pub fn VM.soften(vm: VM, a: u32) -> bool {
+    if a == 0 { return false }
+    let k: u32 = 0
+    while k < SOFTS { if at(vm.gc.soft, k) == a { return true }; k += 1 }
+    k = 0
+    while k < SOFTS { if casAt(vm.gc.soft, k, 0, a) { return true }; k += 1 }
+    false
+}
+/// Before anything is marked: then nothing that only these arrays have counts as alive.
+@overflow(wrap) fn VM.emptySoft(vm: VM) {
+    let k: u32 = 0
+    while k < SOFTS {
+        let a = at(vm.gc.soft, k)
+        if a != 0 { let end = a + 3 + vm.ld(a + 1); let i = a + 3; while i < end { vm.st(i, 0); i += 1 } }
+        k += 1
+    }
+}
+/// After each marking: something else can soon be in the place of one that nobody has any more.
+@overflow(wrap) fn VM.dropSoft(vm: VM, live: u32) {
+    let k: u32 = 0
+    while k < SOFTS { let a = at(vm.gc.soft, k); if a != 0 && (vm.ld(a) & live) == 0 { setAt(vm.gc.soft, k, 0) }; k += 1 }
 }
 
 /// Marks everything new that a static field, a class object, a thread or a written object leads to; or, with `whole`, everything.
@@ -600,6 +633,7 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
         let i = vm.gc.first * MARKS
         while i < top * MARKS { setAt(vm.gc.kept, i, 0); i += 1 }
         vm.st(G_BUSY, 0)
+        vm.emptySoft()
     } else {
         words = vm.ld64(G_WORDS)
         let n = vm.ld(G_WROTE)
@@ -616,6 +650,7 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let weak = vm.ldv(G_WEAK)
     vm.st64(G_WORDS, words + trace(live, weak, vm, mut work))
     vm.stv(G_LIVE, live)
+    vm.dropSoft(live)
     if weak == 0 { return () }
     let i: u32 = 0
     while i < vm.ld(weak + 1) {

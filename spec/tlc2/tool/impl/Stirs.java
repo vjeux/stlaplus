@@ -31,6 +31,10 @@ final class Stirs implements ToolGlobals {
   private void calls() { if (now == 0 || calling > 0 && callers[calling - 1] == now) return; if (calling == callers.length) callers = Arrays.copyOf(callers, 2 * calling); callers[calling++] = now; }
   private void passes(final Subst x) { passed |= x.getExpr() instanceof OpArgNode; }
   /**
+   * Which definitions depend on something else than their arguments: they come to a variable, or to a constant that can still change where it stands, because it isn't sorted or listed yet, see `solids`. A name that has a value gets a number, too, as the definitions have, so that its value can be looked at when all constants have theirs.
+   */
+  private boolean[] weak;
+  /**
    * Which definitions stand for another name, because the configuration says so: with `C <- Op`, TLC works the body of `Op` out each time that somebody asks for `C`, although `Op` has a value of its own. So what can be noticed in there counts. `heeded`: which bodies have been looked at as ones that are worked out.
    */
   private boolean[] stands, heeded;
@@ -47,7 +51,7 @@ final class Stirs implements ToolGlobals {
   /** The number of a definition; from now on it has one. */
   private int number(final SymbolNode d) {
     if (d.number == 0 || d.number > defs.size() || defs.get(d.number - 1) != d) { defs.add(d); d.number = defs.size(); } final int n = d.number;
-    if (users != null && n >= users.length) { final int k = 2 * n; users = Arrays.copyOf(users, k); count = Arrays.copyOf(count, k); stirs = Arrays.copyOf(stirs, k); hands = Arrays.copyOf(hands, k); stands = Arrays.copyOf(stands, k); heeded = Arrays.copyOf(heeded, k); } return n;
+    if (users != null && n >= users.length) { final int k = 2 * n; users = Arrays.copyOf(users, k); count = Arrays.copyOf(count, k); stirs = Arrays.copyOf(stirs, k); hands = Arrays.copyOf(hands, k); stands = Arrays.copyOf(stands, k); heeded = Arrays.copyOf(heeded, k); weak = Arrays.copyOf(weak, k); } return n;
   }
   /** Each LET, and the number of the definition that it stands in. A definition and its instances have the same LET, so one can be there several times. */
   private LetInNode[] lets = new LetInNode[64]; private int[] where = new int[64]; private int many; /** The same number for what is looked at now; 0 if it doesn't count, because it only is looked at for its name. */ private int place;
@@ -66,7 +70,7 @@ final class Stirs implements ToolGlobals {
   }
   private boolean mark(final ModuleNode[] all) {
     final List<SymbolNode> l = defs; for (ModuleNode m : all) for (SymbolNode[] of : new SymbolNode[][] {m.getOpDefs(), m.getThmOrAssDefs()}) for (SymbolNode d : of) if (Tool.text(d) != null) number(d);
-    final int n = l.size() + 1; users = new int[n][]; count = new int[n]; stirs = new boolean[n]; hands = new boolean[n]; stands = new boolean[n]; heeded = new boolean[n];
+    final int n = l.size() + 1; users = new int[n][]; count = new int[n]; stirs = new boolean[n]; hands = new boolean[n]; stands = new boolean[n]; heeded = new boolean[n]; weak = new boolean[n];
     try {
       now = place = 0; used = true; for (ModuleNode m : all) for (AssumeNode a : m.getAssumptions()) look(a.getAssume(), 0);
       for (int i = 1; i <= l.size(); i++) { final SymbolNode d = l.get(i - 1); now = place = i; bad = false; heeded[i] = used = tool.lookup(d, Context.Empty, false) == d; if (!inner.isEmpty()) inner.clear(); look(Tool.text(d), 0); stirs[i] = bad; } // the list gets longer on the way
@@ -74,7 +78,7 @@ final class Stirs implements ToolGlobals {
     } catch (StackOverflowError e) { for (SymbolNode d : l) { d.still = false; d.number = 0; } return false; }
     spread(); for (int k = 0; k < handing; k++) tame &= !stirs[handed[k]];
     if (passed && !tame && calling > 0) { for (int k = 0; k < calling; k++) stirs[callers[k]] = true; spread(); }
-    for (int i = 1; i <= l.size(); i++) { SymbolNode d = l.get(i - 1); d.still = !stirs[i] && (tame || !hands[i] || d.getArity() == 0); d.number = 0; d.first = d.names = null; } users = null; count = null;
+    for (int i = 1; i <= l.size(); i++) { SymbolNode d = l.get(i - 1); d.still = !stirs[i] && (tame || !hands[i] || d.getArity() == 0); d.number = 0; d.first = d.names = null; }
     try { lets(); } catch (StackOverflowError e) { return false; } heard = loud; last = loud &= enables; return !blank;
   }
   /** Whoever has a definition that asks for something in another state does so, too. */
@@ -82,13 +86,25 @@ final class Stirs implements ToolGlobals {
     final int n = defs.size(); final int[] todo = new int[n + 1]; int left = 0; for (int i = 1; i <= n; i++) if (stirs[i]) todo[left++] = i;
     while (left > 0) { final int i = todo[--left]; for (int k = 0; k < count[i]; k++) { final int u = users[i][k]; if (!stirs[u]) { stirs[u] = true; todo[left++] = u; } } }
   }
+  /**
+   * All constants have their values now. `SymbolNode.solid`: a definition that has one is as good as this value: solid if nothing in it can change any more (`Itself`). Any other one is solid if it doesn't come to a variable, or to something that isn't solid.
+   */
+  final void solids() {
+    if (users == null) return; final int n = defs.size(); final int[] todo = new int[n + 1]; int left = 0; final boolean[] has = new boolean[n + 1];
+    for (int i = 1; i <= n; i++) {
+      final SymbolNode d = defs.get(i - 1); Object v = tool.lookup(d, Context.Empty, false); if (v != d && v instanceof OpDefNode) { v = tool.steady(d); if (v == null) continue; }
+      if (v instanceof Value && !(v instanceof OpValue)) { has[i] = true; weak[i] = !Itself.settled((Value) v); } if (weak[i]) todo[left++] = i;
+    }
+    while (left > 0) { final int i = todo[--left]; for (int k = 0; k < count[i]; k++) { final int u = users[i][k]; if (!weak[u] && !has[u]) { weak[u] = true; todo[left++] = u; } } }
+    for (int i = 1; i <= n; i++) defs.get(i - 1).solid = !weak[i]; users = null; count = null;
+  }
   /** The names of all LETs get their mark. */
   private void lets() { for (int k = 0; k < many; k++) lets(k, true); for (int k = 0; k < many; k++) if (stirs[where[k]] || hands[where[k]] && !tame) lets(k, false); }
   private void lets(final int k, final boolean b) { for (final OpDefNode d : lets[k].getLets()) { d.still = b; d.first = d.names = null; } }
   private void keep(final LetInNode e) { if (place == 0) return; if (many == where.length) { lets = Arrays.copyOf(lets, 2 * many); where = Arrays.copyOf(where, 2 * many); } lets[many] = e; where[many++] = place; }
   private void used(int i) { if (now == 0) return; int[] u = users[i]; int n = count[i]; if (n > 0 && u[n - 1] == now) return; if (u == null) users[i] = u = new int[4]; else if (n == u.length) users[i] = u = Arrays.copyOf(u, 2 * n); u[n] = now; count[i] = n + 1; }
   private void name(SymbolNode n) {
-    if (n.getKind() == ASTConstants.FormalParamKind) { if (n.getArity() > 0) hands[now] = true; return; } if (n.getKind() == ASTConstants.VariableDeclKind) return; if (n instanceof OpDeclNode && n.getArity() > 0) calls(); Object v = tool.lookup(n, Context.Empty, false); loud |= used && v instanceof OpValue && !QuietTool.pure(v) && !QuietTool.writes(v); keeps |= QuietTool.evaluates(v);
+    if (n.getKind() == ASTConstants.FormalParamKind) { if (n.getArity() > 0) hands[now] = true; return; } if (n.getKind() == ASTConstants.VariableDeclKind) { weak[now] = true; return; } if (n instanceof OpDeclNode && n.getArity() > 0) calls(); Object v = tool.lookup(n, Context.Empty, false); if (v != n && (v instanceof Value && !(v instanceof OpValue) || v instanceof OpDefNode && n.getArity() == 0)) used(number(n)); loud |= used && v instanceof OpValue && !QuietTool.pure(v) && !QuietTool.writes(v); keeps |= QuietTool.evaluates(v);
     if (v instanceof OpDefNode) {
       OpDefNode d = (OpDefNode) v; int k = BuiltInOPs.getOpCode(d.getName()); if (k != 0) op(k); else if (d.number != 0) { used(d.number); if (used && d != n) stands(d.number); }
       // An operator or a name of a LET: no definition of a module, so what it comes to belongs to the one that it stands in.
@@ -120,7 +136,8 @@ final class Stirs implements ToolGlobals {
       case ASTConstants.OpArgKind: operator(((OpArgNode) e).getOp()); return;
       case ASTConstants.LetInKind: keep((LetInNode) e); for (final OpDefNode x : ((LetInNode) e).getLets()) look(x.getBody(), d); look(((LetInNode) e).getBody(), d); return;
       case ASTConstants.OpApplKind: {
-        OpApplNode a = (OpApplNode) e; int k = BuiltInOPs.getOpCode(a.getOperator().getName()); if (k == 0) name(a.getOperator()); else op(k);
+        OpApplNode a = (OpApplNode) e; if (a.plain() != null && a.valued(tool.toolId)) return; // nothing but values
+        int k = BuiltInOPs.getOpCode(a.getOperator().getName()); if (k == 0) name(a.getOperator()); else op(k);
         for (ExprOrOpArgNode x : a.getArgs()) look(x, d); if (a.getBdedQuantBounds() != null) for (ExprNode x : a.getBdedQuantBounds()) look(x, d); return;
       }
       case ASTConstants.SubstInKind: for (Subst x : ((SubstInNode) e).getSubsts()) { passes(x); look(x.getExpr(), d); } look(((SubstInNode) e).getBody(), d); return;

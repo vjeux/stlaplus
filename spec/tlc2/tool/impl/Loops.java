@@ -94,7 +94,7 @@ final class Loops implements ToolGlobals {
   // ---------------------------------------------------------------- loops with one name
 
   /**
-   * \E x \in S : p, \A x \in S : p, {e : x \in S} and {x \in S : p}. TLC takes the next member before it works out the body for this one, but not in a filter. The members of an interval, and those of DOMAIN of a sequence, are numbers one after the other, and nobody needs a list of them.
+   * \E x \in S : p, \A x \in S : p, {e : x \in S} and {x \in S : p}. TLC takes the next member before it works out the body for this one, but not in a filter. It stops at a null: an operator of the user's can give {null}, and then `Foreign.any` is set, also in the middle of this. The members of an interval, and those of DOMAIN of a sequence, are numbers one after the other, and nobody needs a list of them.
    */
   @Apart static Value each(final Tool t, final Expr e, final Context c, final Moment m) {
     t.tick(); final int op = e.place; final Expr bound = e.one, body = e.two; final SymbolNode x = (SymbolNode) e.held; Value boundSet;
@@ -106,7 +106,7 @@ final class Loops implements ToolGlobals {
       if (!(boundSet instanceof Reducible)) return new SetPredValue(x, boundSet, body.node, t, c, m.s0, m.s1, m.control, m.cm); final ValueVec l = new ValueVec(); final ValueEnumeration n = ((Enumerable) boundSet).elements();
       for (Value v; (v = n.nextElement()) != null; ) { final Context c1 = c.with(x, v); if (holds(t.go(body, c1, m), e, op, body, c1)) l.addElement(v); } return new SetEnumValue(l, boundSet.isNormalized(), m.cm);
     }
-    if (boundSet instanceof SetEnumValue) { boundSet.normalize(); return members(t, e, op, x, body, ((SetEnumValue) boundSet).elems, c, m); }
+    if (boundSet instanceof SetEnumValue && !Foreign.any) { boundSet.normalize(); return members(t, e, op, x, body, ((SetEnumValue) boundSet).elems, c, m); }
     if (!(boundSet instanceof Enumerable)) Assert.fail(boundSet.getNonEnumerableErrorMsg((ExprNode) bound.node), bound.node, c); final ValueEnumeration n = ((Enumerable) boundSet).elements(Enumerable.Ordering.NORMALIZED); Value next = n.nextElement();
     if (op == OPCODE_soa) { final ValueVec l = new ValueVec(); while (next != null) { final Context c1 = c.with(x, next); next = n.nextElement(); l.addElement(t.go(body, c1, m)); } return new SetEnumValue(l, false, m.cm); }
     final boolean end = op == OPCODE_be; while (next != null) { final Context c1 = c.with(x, next); next = n.nextElement(); if (holds(t.go(body, c1, m), e, op, body, c1) == end) return end ? BoolValue.ValTrue : BoolValue.ValFalse; } return end ? BoolValue.ValFalse : BoolValue.ValTrue;
@@ -131,7 +131,7 @@ final class Loops implements ToolGlobals {
     t.tick(); final Value inVal = t.go(e.one, c, m); final Expr body = e.two; final SymbolNode x = (SymbolNode) e.held;
     if (!(inVal instanceof Enumerable)) Assert.fail("Attempted to compute the value of an expression of\n" + "form CHOOSE x \\in S: P, but S was not enumerable.\n" + e, e.node, c);
     inVal.normalize();
-    if (inVal instanceof SetEnumValue) { final ValueVec l = ((SetEnumValue) inVal).elems; for (int i = 0, n = l.size(); i < n; i++) { final Value v = l.elementAt(i); if (chooses(t, e, body, c.with(x, v), m)) return v; } }
+    if (inVal instanceof SetEnumValue && !Foreign.any) { final ValueVec l = ((SetEnumValue) inVal).elems; for (int i = 0, n = l.size(); i < n; i++) { final Value v = l.elementAt(i); if (chooses(t, e, body, c.with(x, v), m)) return v; } }
     else if (inVal instanceof IntervalValue && (long) ((IntervalValue) inVal).high - ((IntervalValue) inVal).low < TLCGlobals.setBound) { for (long i = ((IntervalValue) inVal).low, n = ((IntervalValue) inVal).high; i <= n; i++) { final Value v = IntValue.gen((int) i); if (chooses(t, e, body, c.with(x, v), m)) return v; } }
     else { final ValueEnumeration enumSet = ((Enumerable) inVal).elements(Enumerable.Ordering.NORMALIZED); for (Value v; (v = enumSet.nextElement()) != null; ) if (chooses(t, e, body, c.with(x, v), m)) return v; }
     Assert.fail("Attempted to compute the value of an expression of form\n" + "CHOOSE x \\in S: P, but no element of S satisfied P.\n" + e, e.node, c); return null;

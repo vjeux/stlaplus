@@ -52,8 +52,14 @@ public abstract class SemanticNode
   private   int      kind;     // indicates what kind of semantic node this is;
                                //   strongly correlated with the Java type of the node
 
-  public SemanticNode(int kind, TreeNode stn) {
-    myUID = uid.getAndIncrement();
+  public SemanticNode(int kind, TreeNode stn) { this(kind, stn, take(1)); }
+
+  /** sTLA+: takes `n` numbers for nodes, and says which is the first one. */
+  static int take(int n) { return uid.getAndAdd(n); }
+
+  /** sTLA+: a node whose number was taken before, see `OpApplNode.parts`. */
+  SemanticNode(int kind, TreeNode stn, int number) {
+    myUID = number;
     this.kind = kind;
     this.stn = stn;
     this.tools = EmptyArr;

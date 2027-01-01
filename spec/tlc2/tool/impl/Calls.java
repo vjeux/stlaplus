@@ -30,7 +30,8 @@ final class Calls implements ToolGlobals {
   /** A place where a definition is called, see `Forms.CALL`. */
   static final class Site extends Known {
     final Expr body, a1, a2, a3; final FormalParamNode p1, p2, p3; final int h1, h2, h3; /** The symbols of those that are only names: then nobody has to look at the argument itself. */ final Object n1, n2, n3; /** How many expressions TLC counts before the body begins, for those that only have to be looked up: these three together with the call. */ final int k1, k2, k3; final OpDefNode d; final FormalParamNode[] formals; final Expr[] args; final int[] first;
-    Site(final Tool t, final OpDefNode d, final Expr[] args) { this.d = d; this.formals = d.getParams(); this.args = args; this.first = Calls.first(t, d); this.body = Expr.of(d.getBody()); final int n = args.length; a1 = n > 0 ? args[0] : null; a2 = n > 1 ? args[1] : null; a3 = n > 2 ? args[2] : null; p1 = n > 0 ? formals[0] : null; p2 = n > 1 ? formals[1] : null; p3 = n > 2 ? formals[2] : null; h1 = n > 0 ? first[0] : 0; h2 = n > 1 ? first[1] : 0; h3 = n > 2 ? first[2] : 0; n1 = name(a1); n2 = name(a2); n3 = name(a3); k1 = 1 + costs(a1, h1); k2 = costs(a2, h2); k3 = costs(a3, h3); }
+    Site(final Tool t, final OpDefNode d, final Expr[] args) { this.d = d; this.formals = d.getParams(); this.args = args; this.first = Calls.first(t, d); this.body = Expr.of(d.getBody()); final int n = args.length; a1 = n > 0 ? args[0] : null; a2 = n > 1 ? args[1] : null; a3 = n > 2 ? args[2] : null; p1 = n > 0 ? formals[0] : null; p2 = n > 1 ? formals[1] : null; p3 = n > 2 ? formals[2] : null; h1 = n > 0 ? first[0] : 0; h2 = n > 1 ? first[1] : 0; h3 = n > 2 ? first[2] : 0; n1 = name(a1); n2 = name(a2); n3 = name(a3); k1 = 1 + costs(a1, h1); k2 = costs(a2, h2); k3 = costs(a3, h3); this.asked = Answers.number(t, d); }
+    /** 0, or the number of the definition if its last answers are kept, see `Answers`. */ final int asked;
     private static Object name(final Expr a) { return a != null && a.form == Forms.NAME ? a.held : null; }
     private static int costs(final Expr a, final int h) { return a != null && h != LATER ? a.count : 0; }
   }
@@ -66,7 +67,8 @@ final class Calls implements ToolGlobals {
       default: break;
     }
     final SemanticNode n = e.node; if (n instanceof OpApplNode) {
-      final OpApplNode a = (OpApplNode) n; if (a.getArgs().length == 0 && code(a.getOperator()) == 0) { final Object v = there(t, a.getOperator(), c, m); if (v != null) return v; }
+      final OpApplNode a = (OpApplNode) n; final ExprOrOpArgNode[] l = a.args(); if (l != null && l.length == 0 && code(a.getOperator()) == 0) { // null: plain data, never a name
+        final Object v = there(t, a.getOperator(), c, m); if (v != null) return v; }
     } else if (n instanceof NumeralNode || n instanceof StringNode) { final Object v = n.getToolObject(Tool.toolId); if (v != null) return v; }
     else if (n instanceof AtNode) { final Object v = c.lookup(EXCEPT_AT); if (v instanceof Value) return v; }
     else if (!(n instanceof ExprNode)) return t.getVal((ExprOrOpArgNode) n, c, true, m.cm, Tool.toolId);
@@ -87,8 +89,8 @@ final class Calls implements ToolGlobals {
   }
   /** r.f and r.f.g, where the value of r is there and has that field. Nothing can fail then, and nothing is printed. */
   private static Value field(final Tool t, final OpApplNode a, final Context c, final Moment m) {
-    final ExprOrOpArgNode[] l = a.getArgs(); if (!(l[0] instanceof OpApplNode)) return null; final OpApplNode b = (OpApplNode) l[0]; final int k = code(b.getOperator());
-    final Object r = k == OPCODE_rs ? field(t, b, c, m) : k == 0 && b.getArgs().length == 0 ? there(t, b.getOperator(), c, m) : null; if (!(r instanceof RecordValue) || Expr.of(a).field == null) return null;
+    final ExprOrOpArgNode[] l = a.args(); if (!(l[0] instanceof OpApplNode)) return null; final OpApplNode b = (OpApplNode) l[0]; final int k = code(b.getOperator());
+    final Object r = k == OPCODE_rs ? field(t, b, c, m) : k == 0 && b.args().length == 0 ? there(t, b.getOperator(), c, m) : null; if (!(r instanceof RecordValue) || Expr.of(a).field == null) return null;
     return ((RecordValue) r).select(Expr.of(a).field, Expr.of(a));
   }
 

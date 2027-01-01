@@ -194,9 +194,14 @@ public class StringValue extends Value {
       return this.val.asValue(fp); // sTLA+: the same three steps, see there
     }
     catch (RuntimeException | OutOfMemoryError e) {
-      if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
-      else { throw e; }
+      final RuntimeException x = this.val == null ? this.textless() : null; // sTLA+
+      if (hasSource()) { throw FingerprintException.getNewHead(this, x != null ? x : e); }
+      else { if (x != null) throw x; throw e; }
     }
+  }
+  /** sTLA+: an operator of the user's can make a string without a text. TLC fails there, and Java's text says what TLC calls first. */
+  private final RuntimeException textless() {
+    try { this.val.length(); } catch (NullPointerException x) { return x; } return null;
   }
 
   @Override

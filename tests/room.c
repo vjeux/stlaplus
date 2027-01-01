@@ -1,4 +1,4 @@
-// The blocks of memory outside of the heap, and the heap's own pages, from several threads: runtime/native/memory.c as the program has it. On Linux: cc -O2 -pthread tests/room.c && ./a.out. On Windows a block gets its memory when somebody touches it first, so all
+// The blocks of memory outside of the heap, and the heap's own pages, from several threads: runtime/native/memory.c as the program has it. On Linux: cc -O2 -pthread tests/room.c runtime/native/system.c -lm -o room && ./room. On Windows a block gets its memory when somebody touches it first, so all
 // of them do that at the same moment here. With `beyond` as the argument it reads a place that nobody may use, and has to be ended by the system.
 #define _CRT_SECURE_NO_WARNINGS
 #define __USE_MINGW_ANSI_STDIO 0
@@ -45,13 +45,25 @@ static RUNS work(void *x) {
   }
   __atomic_add_fetch(&wrong, bad, __ATOMIC_SEQ_CST); __atomic_add_fetch(&uses, 60 * 6000, __ATOMIC_SEQ_CST); return 0;
 }
+/// Whether this place of the heap asks for large pages (1) or for small ones (0), as Linux says; -1 where nobody knows that, or where there are none.
+static int asks(char *p) {
+  int r = -1;
+#if defined(__linux__)
+  char l[400]; unsigned long from, to; int in = 0; FILE *f = fopen("/proc/self/smaps", "r");
+  while (f && fgets(l, sizeof l, f)) if (sscanf(l, "%lx-%lx ", &from, &to) == 2) in = from <= (size_t) p && (size_t) p < to; else if (in && !strncmp(l, "VmFlags:", 8)) r = strstr(l, " hg") ? 1 : strstr(l, " nh") ? 0 : -1;
+  if (f) fclose(f);
+#endif
+  return r;
+}
 int main(int n, char **a) {
   if (stla_reserve((size_t) 64 << 30, (size_t) 1 << 28) || stla_commit((size_t) 1 << 28)) { printf("no heap\n"); return 1; }
   char *h = (char *) stla_heap();
   // Pages behind the first part: usable once they are named, and clean again once they are given back.
   if (stla_extend((size_t) 10 << 30, 65536)) wrong++;
   h[((size_t) 10 << 30) + 65535] = 7; if (h[((size_t) 10 << 30) + 65535] != 7 || h[(size_t) 10 << 30]) wrong++;
+  if (asks(h) == 0) wrong++;
   stla_give_back((size_t) 10 << 30, 65536); if (h[((size_t) 10 << 30) + 65535]) wrong++;
+  if (asks(h) == 1) wrong++;
   size_t part = stla_block(1 << 20); for (int i = 0; i < 1 << 17; i++) stla_put64(part + i * 8, 5); stla_drop(part + 65536, 131072); for (int i = 0; i < 1 << 17; i++) if (stla_get64(part + i * 8) != (i < 8192 || i >= 24576 ? 5 : 0)) wrong++;
   stla_leave(part, 1 << 20);
   if (n > 1) { printf("reading a place that nobody may use\n"); fflush(stdout); printf("%d: this must not come\n", h[((size_t) 10 << 30) + 65536 + (1 << 20)]); return 0; }

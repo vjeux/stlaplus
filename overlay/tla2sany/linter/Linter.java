@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import tla2sany.parser.Plain;
 import tla2sany.semantic.ErrorCode;
 import tla2sany.semantic.Errors;
 import tla2sany.semantic.ExprOrOpArgNode;
@@ -114,7 +115,7 @@ public class Linter {
 				for (final OpApplNode r : all) { final Names n = names(r); if (n == null) { twice = true; break; } same.computeIfAbsent(n, k -> new ArrayList<>()).add(r); }
 			}
 			final Names n = twice ? null : names(record); final Boolean known = n == null ? null : built.get(n); if (known != null) { return known; }
-			final boolean b = (n == null ? all.stream().filter(r -> sameDomain(r, record)) : same.get(n).stream()).flatMap(r -> getFieldPairs(r).stream()).anyMatch(Linter::isBuiltFromDeclarations);
+			final boolean b = (n == null ? all.stream().filter(r -> sameDomain(r, record)) : same.getOrDefault(n, List.of()).stream()).flatMap(r -> getFieldPairs(r).stream()).anyMatch(Linter::isBuiltFromDeclarations);
 			if (n != null) { built.put(n, b); } return b;
 		}
 
@@ -141,7 +142,11 @@ public class Linter {
 	//
 	// (see https://github.com/tlaplus/tlaplus/issues/1184#issuecomment-2889363740)
 	private void lintRecords(ModuleNode m, Errors errors) {
-		final List<OpApplNode> records = Arrays.asList(m.getRecords());
+		// sTLA+: a piece of plain data only has to be opened if a field in it has the name of something in the module.
+		final List<OpApplNode> records = new ArrayList<>(); final java.util.Set<UniqueString> clash = new java.util.HashSet<>(); for (final UniqueString u : m.fields) { if (m.getContext().getSymbol(u) != null) { clash.add(u); } }
+		if (clash.isEmpty()) { records.addAll(m.records(false)); } else {
+			final Plain.Names names = new Plain.Names(); for (final OpApplNode r : m.records(true)) { if (!r.piece()) { records.add(r); } else if (r.plain() == null || r.plain().has(names, clash)) { r.records(records); } }
+		}
 
 		Records known = null; // sTLA+
 
@@ -155,9 +160,10 @@ public class Linter {
 				if (s != null) {
 					if (known == null) { // sTLA+: only now
 						// All records across all modules.
+						// sTLA+: but for those in pieces of plain data: nothing in them is built from a declaration, so they say nothing to this question.
 						final List<OpApplNode> allRecords = m.getExtendedModuleSet(true).stream()
-								.flatMap(mod -> Arrays.stream(mod.getRecords())).collect(Collectors.toList());
-						allRecords.addAll(records);
+								.flatMap(mod -> mod.records(false).stream()).collect(Collectors.toList());
+						allRecords.addAll(m.records(false));
 						known = new Records(allRecords);
 					}
 					if (!isBuiltFromDeclarations(rhs)
@@ -197,6 +203,9 @@ public class Linter {
 				.map(arg -> (OpApplNode) arg).collect(Collectors.toList());
 	}
 
+	// sTLA+: the names that are looked for below, for each operator that comes along.
+	private static final UniqueString.Kept BOOLEAN = new UniqueString.Kept("BOOLEAN"), INTEGERS = new UniqueString.Kept("Integers"), INT = new UniqueString.Kept("Int"), NATURALS = new UniqueString.Kept("Naturals"), NAT = new UniqueString.Kept("Nat"), REALS = new UniqueString.Kept("Reals");
+
 	// true if the ExprOrOpArgNode is (transitively) built from a parameter
 	// (FormalParameterNode), CONSTANT (OpDeclNode), or a VARIABLE (OpDeclNode)
 	// declaration.
@@ -216,23 +225,23 @@ public class Linter {
 					}
 					if (operator instanceof OpDefNode) {
 						// Special cases for operator stubs in the standard modules.
-						if (operator.getName() == UniqueString.of("BOOLEAN")) {
+						if (operator.getName() == BOOLEAN.get()) {
 							found = true;
 							return;
 						}
 						final ModuleNode moduleNode = ((OpDefNode) operator).getOriginallyDefinedInModuleNode();
-						if (moduleNode != null && moduleNode.getName() == UniqueString.of("Integers")
-								&& operator.getName() == UniqueString.of("Int")) {
+						if (moduleNode != null && moduleNode.getName() == INTEGERS.get()
+								&& operator.getName() == INT.get()) {
 							found = true;
 							return;
 						}
-						if (moduleNode != null && moduleNode.getName() == UniqueString.of("Naturals")
-								&& operator.getName() == UniqueString.of("Nat")) {
+						if (moduleNode != null && moduleNode.getName() == NATURALS.get()
+								&& operator.getName() == NAT.get()) {
 							found = true;
 							return;
 						}
-						if (moduleNode != null && moduleNode.getName() == UniqueString.of("Reals")
-								&& operator.getName() == UniqueString.of("Reals")) {
+						if (moduleNode != null && moduleNode.getName() == REALS.get()
+								&& operator.getName() == REALS.get()) {
 							found = true;
 							return;
 						}

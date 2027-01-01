@@ -36,7 +36,7 @@ public class IdThread extends Thread {
 	
     private final int id;
     /** sTLA+: for `stla.spec.Turns`: how many expressions this worker has worked out for its state, after an error of another one; and whether it has written a value for a message. */
-    public long work; public boolean pretty;
+    public long work; public boolean pretty; /** sTLA+: see `tlc2.tool.impl.Answers`. */ public Object answers;
 	// Registers are written (e.g. TLCSet in PERIODIC, see Simulator#setAllValues)
 	// and read (TLCGet("all")) concurrently.
 	private final Map<Integer, IValue> localValues = new ConcurrentHashMap<>();

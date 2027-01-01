@@ -61,7 +61,7 @@ public class RecordValue extends Value implements FunctionValue {
   // place under a lock. A method that reads them unsorted reads snapshot().
   private volatile boolean isNorm;
   /** sTLA+: see {@link Itself}. */
-  transient boolean whole, plain, narrow, right;
+  transient boolean plain, narrow, right; transient int whole;
   public static final RecordValue EmptyRcd = new RecordValue(new UniqueString[0], new Value[0], true);
 
   /* Constructor */
@@ -332,7 +332,7 @@ public class RecordValue extends Value implements FunctionValue {
       int cmp = len - rcd.names.length;
       if (cmp == 0) {
     	// First, compare the (equicardinal) domains.
-        if (this.names != rcd.names) for (int i = 0; i < len; i++) { // sTLA+: many records have the same list
+        if (this.names != rcd.names || Foreign.any) for (int i = 0; i < len; i++) { // sTLA+: many records have the same list
           cmp = this.names[i].compareTo(rcd.names[i]);
           if (cmp != 0) return cmp;
         }
@@ -370,7 +370,7 @@ public class RecordValue extends Value implements FunctionValue {
       int len = this.names.length;
       if (len != rcd.names.length) return false;
   	  // First, compare the (equicardinal) domains.
-      if (this.names != rcd.names) for (int i = 0; i < len; i++) { // sTLA+: many records have the same list
+      if (this.names != rcd.names || Foreign.any) for (int i = 0; i < len; i++) { // sTLA+: many records have the same list
         if ((this.names[i] != rcd.names[i] || this.names[i] == null) && !(this.names[i].equals(rcd.names[i]))) {
         	return false;
         }
@@ -543,14 +543,14 @@ public class RecordValue extends Value implements FunctionValue {
    */
   public final Value select(final UniqueString name, final tlc2.tool.impl.Expr at) {
     if (!this.isNorm && TLCGlobals.getNumWorkers() != 1) return this.lookup(name);
-    final UniqueString[] l = this.names; final int k = at.place; if (k < l.length && (l[k] == name || name.equals(l[k]))) return this.values[k];
+    final UniqueString[] l = this.names; final int k = at.place; if (k < this.names.length && (l[k] == name || name.equals(l[k]))) return this.values[k]; // if there is no list, Java's text says so with the name of TLC's field
     for (int i = 0; i < l.length; i++) if (name.equals(l[i])) { if (k == 0 || k != tlc2.tool.impl.Expr.NOWHERE && TLCGlobals.getNumWorkers() == 1) at.place = i; return this.values[i]; }
     return null;
   }
 
   /** sTLA+: where a field is, or -1; `k`: where it was in the last record that came by. Nobody else may be sorting it now. TLC takes the first field with this name, and an operator of the user's can make a record that has it twice. So if there is such an operator (`Claims.brings`), `k` is always `Expr.NOWHERE` or 0, and all of them are looked at from there on. */
   public final int place(final UniqueString name, final int k) {
-    final UniqueString[] l = this.names; if (k < l.length && (l[k] == name || name.equals(l[k]))) return k; for (int i = 0; i < l.length; i++) if (name.equals(l[i])) return i; return -1; // in this order, as in TLC: Java says something else about a name that is null
+    final UniqueString[] l = this.names; if (k < this.names.length && (l[k] == name || name.equals(l[k]))) return k; for (int i = 0; i < l.length; i++) if (name.equals(l[i])) return i; return -1; // in this order, as in TLC: Java says something else about a name that is null
   }
 
   // Comparing UniqueStrings locks nothing, so the search may hold the lock.
@@ -791,9 +791,14 @@ public class RecordValue extends Value implements FunctionValue {
       return fp;
     }
     catch (RuntimeException | OutOfMemoryError e) {
-      if (hasSource()) { throw FingerprintException.getNewHead(this, e); }
-      else { throw e; }
+      final RuntimeException x = e instanceof NullPointerException && String.valueOf(e.getMessage()).contains("UniqueString.asValue") ? this.nameless() : null; // sTLA+
+      if (hasSource()) { throw FingerprintException.getNewHead(this, x != null ? x : e); }
+      else { if (x != null) throw x; throw e; }
     }
+  }
+  /** sTLA+: an operator of the user's can make a field without a name. TLC fails there, and Java's text says what TLC calls first, which isn't what stands in the loop above. */
+  private final RuntimeException nameless() {
+    try { for (int i = 0; i < this.names.length; i++) if (this.names[i] == null) this.names[i].toString(); } catch (NullPointerException x) { return x; } return null;
   }
 
   @Override

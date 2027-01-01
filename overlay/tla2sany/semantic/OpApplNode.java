@@ -28,6 +28,7 @@ import org.w3c.dom.Element;
 
 import tla2sany.explorer.ExploreNode;
 import tla2sany.explorer.ExplorerVisitor;
+import tla2sany.parser.Plain;
 import tla2sany.parser.SyntaxTreeNode;
 import tla2sany.st.TreeNode;
 import tla2sany.utilities.Strings;
@@ -57,11 +58,59 @@ public class OpApplNode extends ExprNode implements ExploreNode {
 
   protected SymbolNode        operator;
      // operator being applied to the operands
-  protected ExprOrOpArgNode[] operands;
+  protected ExprOrOpArgNode[] operands; // sTLA+: null for a piece of plain data as long as nobody has asked for its parts, see `parts`
      // the operands. For an op with no operands
      //   this is a zero-length array
 
   /** sTLA+: whether TLC would make a set for it that nobody else sees, see `tlc2.tool.impl.Loops`. */ public byte loop;
+  /** sTLA+: for a piece of plain data 1, and as soon as the numbers and strings in it have their values for a tool, the number of that tool and 2 more. */ private byte piece;
+  private static final ExprNode[] NO_RANGES = new ExprNode[0];
+
+  /** sTLA+: a tuple, a set or a record in which nothing but plain values stands, see `Plain`. It takes the numbers of all nodes in it: its own one is the last. */
+  OpApplNode(final SymbolNode op, final Plain p) { super(OpApplKind, p, take(p.nodes) + p.nodes - 1); this.operator = op; this.piece = 1; this.ranges = NO_RANGES; if (Plain.OPEN) this.parts(); }
+  private OpApplNode(final SymbolNode op, final ExprOrOpArgNode[] l, final TreeNode stn, final int number) { super(OpApplKind, stn, number); this.operator = op; this.ranges = NO_RANGES; this.operands = l; }
+
+  /** sTLA+: the text of a piece of plain data, as long as nobody has asked for its parts; else null. */
+  public final Plain plain() { return this.closed() ? (Plain) this.stn : null; }
+  /** sTLA+: whether this is a piece of plain data, and nobody has asked for its parts yet. */
+  public final boolean closed() { return this.operands == null && this.piece != 0; }
+  /** sTLA+: `getArgs` for whoever knows that this is no piece of plain data without its parts, because of its operator or because somebody in front of it has asked. So the center of the evaluator stays as it was. Whoever is wrong about it gets null, and not a set without elements. */
+  public final ExprOrOpArgNode[] args() { return this.operands; }
+  /** sTLA+: whether this node stands for all records in it, see `ModuleNode.records`. */
+  public final boolean piece() { return this.piece != 0; }
+  /** sTLA+: whether the numbers and strings in it have their values for this tool. */
+  public final boolean valued(final int tool) { return this.piece == tool + 2; }
+  /** sTLA+: all numbers and strings in it have their values for this tool from now on. False if there are parts already: then whoever asks has to go through them. */
+  public final synchronized boolean value(final int tool) { if (!this.closed() || tool > 100) return false; this.piece = (byte) (tool + 2); return true; }
+
+  /** sTLA+: makes the parts of a piece of plain data, with the numbers, levels and values that they would have if they had always been there. Another thread can ask for them at any time without a lock. It either sees none and comes here, or all that is in them: the program puts such an array into its field with a compare-and-swap, after everything else (`replace` in `runtime/natives.blood`), and nobody gets to the parts but through it. */
+  private ExprOrOpArgNode[] parts() {
+    synchronized (this) {
+      if (this.operands != null) return this.operands; final Maker m = new Maker(this.myUID - ((Plain) this.stn).nodes + 1, this.piece - 2, ((Plain) this.stn).symbols); final ExprNode[] l = m.below(this.stn);
+      if (this.levelChecked > 0) for (final ExprNode x : l) x.levelCheck(this.levelChecked, null); return this.operands = l;
+    }
+  }
+  private static final class Maker implements tla2sany.st.SyntaxTreeConstants {
+    private int next; private final int tool; private final Context symbols; Maker(final int first, final int tool, final Context c) { this.next = first; this.tool = tool; this.symbols = c; }
+    ExprNode[] below(final TreeNode n) {
+      final TreeNode[] h = n.heirs(); final ExprNode[] l = new ExprNode[(h.length - 1) / 2]; final boolean record = n.isKind(N_RcdConstructor);
+      for (int i = 0; i < l.length; i++) {
+        final TreeNode x = h[2 * i + 1]; if (!record) { l[i] = this.part(x); continue; } final TreeNode[] f = x.heirs(); final StringNode name = this.string(f[0], f[0].getUS()); final ExprNode v = this.part(f[2]); l[i] = new OpApplNode(symbol(OP_pair), new ExprNode[] {name, v}, x, this.next++);
+      } return l;
+    }
+    private StringNode string(final TreeNode n, final UniqueString s) { final StringNode x = new StringNode(n, s, this.next++); if (this.tool >= 0) x.setToolObject(this.tool, new tlc2.value.impl.StringValue(s)); return x; }
+    private ExprNode part(final TreeNode n) {
+      switch (n.getKind()) {
+        case N_Number: { final NumeralNode x = new NumeralNode(n.heirs()[0].getImage(), n, this.next++); if (this.tool >= 0) x.setToolObject(this.tool, tlc2.value.impl.IntValue.gen(x.val())); return x; }
+        case N_String: { final String s = n.getUS().toString(); return this.string(n, UniqueString.uniqueStringOf(s.substring(1, s.length() - 1))); }
+        case N_GeneralId: return new OpApplNode(symbol(n.heirs()[1].getUS()), new ExprOrOpArgNode[0], n, this.next++);
+        default: { final ExprNode[] l = this.below(n); return new OpApplNode(symbol(n.isKind(N_Tuple) ? OP_tup : n.isKind(N_SetEnumerate) ? OP_se : OP_rc), l, n, this.next++); }
+      }
+    }
+    private SymbolNode symbol(final UniqueString s) { return this.symbols.getSymbol(s); }
+  }
+  /** sTLA+: all records in it, in the order in which the Generator makes them: first those inside, then the one around them. */
+  public final void records(final List<OpApplNode> l) { for (final ExprOrOpArgNode x : this.getArgs()) if (x instanceof OpApplNode) ((OpApplNode) x).records(l); if (this.stn.isKind(tla2sany.st.SyntaxTreeConstants.N_RcdConstructor)) l.add(this); }
   /** sTLA+: in how many copies this one stands, see `tlc2.tool.impl.Small`. */ public byte deep;
   /** sTLA+: a copy with other arguments, for TLC's evaluator. It stands at the same place of the specification. */
   public OpApplNode(final OpApplNode of, final ExprOrOpArgNode[] args) {
@@ -276,7 +325,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
    * the ExprNode representing the expression P. The setArgs method
    * sets the value.
    */
-  public final ExprOrOpArgNode[] getArgs() { return this.operands; }
+  public final ExprOrOpArgNode[] getArgs() { final ExprOrOpArgNode[] l = this.operands; return l == null && this.piece != 0 ? this.parts() : l; } // sTLA+
 
   /**
    * Sets the operands array that is returned by getArgs()
@@ -284,7 +333,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
   public final void setArgs(ExprOrOpArgNode[] args) { this.operands = args; final tlc2.tool.impl.Expr e = this.expr; if (e != null) e.form = 0; }
 
 	public final boolean argsContainOpArgNodes() {
-		for (ExprOrOpArgNode o : operands) {
+		for (ExprOrOpArgNode o : getArgs()) {
 			if (o instanceof OpArgNode) {
 				return true;
 			}
@@ -500,6 +549,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
     if (this.levelChecked >= itr) return this.levelCorrect;
     final boolean again = itr > 1 && this.levelChecked == itr - 1 && this.levelCorrect; // sTLA+
     this.levelChecked = itr ;
+    if (this.closed()) { if (again) this.stays = itr; return true; } // sTLA+: plain data has level 0 and nothing else to say. Its parts hear of it when they are made
 
 
     /***********************************************************************
@@ -1241,14 +1291,15 @@ public class OpApplNode extends ExprNode implements ExploreNode {
 
   @Override
   public SemanticNode[] getChildren() {
+      final ExprOrOpArgNode[] operands = getArgs(); // sTLA+
       SemanticNode[] res =
-         new SemanticNode[this.ranges.length + this.operands.length];
+         new SemanticNode[this.ranges.length + operands.length];
       int i;
       for (i = 0; i < this.ranges.length; i++) {
           res[i] = this.ranges[i];
       }
-      for (int j = 0; j < this.operands.length; j++) {
-          res[i+j] = this.operands[j];
+      for (int j = 0; j < operands.length; j++) {
+          res[i+j] = operands[j];
       }
       return res;
    }
@@ -1264,6 +1315,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
 
     semNodesTable.put(uid, this);
     visitor.preVisit(this);
+    final ExprOrOpArgNode[] operands = getArgs(); // sTLA+
 
     if (operator != null) {
       operator.walkGraph(semNodesTable, visitor);
@@ -1301,6 +1353,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
   // Used in implementation of toString() below
   private String toStringBody(int depth, Errors errors) {
     if (depth <= 1) return "";
+    final ExprOrOpArgNode[] operands = getArgs(); // sTLA+
 
     String ret;
     if (operator == null) {
@@ -1409,6 +1462,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
   
   @Override
   protected Element getLevelElement(Document doc, SymbolContext context, BiPredicate<SemanticNode, SemanticNode> filter) {
+    final ExprOrOpArgNode[] operands = getArgs(); // sTLA+
     Element e = doc.createElement("OpApplNode");
 
     // TL 2014 - A fix for detecting null representing OTHER inside a case (please refrain from using null as a semantical object),

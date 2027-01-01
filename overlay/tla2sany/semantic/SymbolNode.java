@@ -66,6 +66,8 @@ public abstract class SymbolNode extends LevelNode {
   public Object stands;
   /** sTLA+: for a definition of a module: whether nothing that it comes to asks for a value in another state. For a name of a LET: whether that holds for all definitions that it stands in. See `tlc2.tool.impl.Stirs`. */
   public boolean still;
+  /** sTLA+: for a definition of a module: whether all constants that it comes to are listed and sorted with all of their parts, and nothing in it is a set that is worked out when somebody asks. `asked`: 0 as long as nobody has asked whether its last answers can be kept, -1 if not, else its number. See `tlc2.tool.impl.Answers`. */
+  public boolean solid; public int asked;
   /** sTLA+: only while `Stirs` works: which definition this is. */
   public int number;
   /** sTLA+: the arguments that the body asks for before anything else, see `tlc2.tool.impl.Calls`. Null if nobody has looked yet. `names`: the first name of a LET has the same for all names of the LET. */

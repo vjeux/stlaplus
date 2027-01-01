@@ -50,8 +50,10 @@ import util.WrongInvocationException;
 
 public class LevelNode extends SemanticNode {
 
-  LevelNode(int kind, TreeNode stn) {
-    super(kind, stn);
+  LevelNode(int kind, TreeNode stn) { this(kind, stn, take(1)); }
+
+  LevelNode(int kind, TreeNode stn, int number) {
+    super(kind, stn, number);
     // sTLA+: there are six sets for each node, and nearly all of them stay empty. Numbers, strings, and applications of operators are nearly all nodes: they begin with these, which nobody can change. OpApplNode makes its own where it needs them.
     final boolean few = kind == OpApplKind || kind == NumeralKind || kind == DecimalKind || kind == StringKind;
     this.levelParams = few ? Params.NONE : new HashSet<>();

@@ -42,7 +42,7 @@ public final class Plan {
   private Part part(Value v) {
     if (other || v instanceof IntValue || v instanceof StringValue || v instanceof BoolValue || v instanceof ModelValue || v instanceof IntervalValue) return null;
     TupleValue t = v instanceof TupleValue ? (TupleValue) v : null; RecordValue q = v instanceof RecordValue ? (RecordValue) v : null; SetEnumValue s = v instanceof SetEnumValue ? (SetEnumValue) v : null; FcnRcdValue f = v instanceof FcnRcdValue ? (FcnRcdValue) v : null;
-    if (t != null ? t.whole || t.plain : q != null ? q.whole || q.plain : s != null ? s.whole || s.plain : f != null && (f.whole || f.plain)) return null;
+    if (t != null ? t.whole != 0 || t.plain : q != null ? q.whole != 0 || q.plain : s != null ? s.whole != 0 || s.plain : f != null && (f.whole != 0 || f.plain)) return null;
     if (t == null && q == null && s == null && f == null) { other = true; return null; }
     Part p = had.get(v); if (p != null) { if (p.number < 0) p.number = several++; return p; } if (++deep > DEEP) { other = true; return null; }
     boolean sorted = v.isNormalized(); Value[] l = t != null ? t.elems.clone() : q != null ? q.values.clone() : s != null ? s.elems.toArray() : f.values.clone(), d = f == null || f.domain == null ? null : f.domain.clone(); Part[] of = parts(l), its = d == null ? null : parts(d); deep--; if (other) return null;

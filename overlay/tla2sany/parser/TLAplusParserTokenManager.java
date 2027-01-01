@@ -5236,6 +5236,23 @@ static
  * the text itself says what they are, so they are made here, and so are comments without another one inside. Everything else goes JavaCC's way, from the end of the token before: the first time that a word comes, the end of the text, all
  * errors, and all that is rare. For which texts both ways do the same is not only a matter of reading the grammar: tests/compare/Tokens.java goes through all texts of three characters.
  */
+/** sTLA+: goes over tuples, sets and records in which nothing but plain values stands; null if each token has to come by itself. `pieces`: how many there were. See `Plain`. */
+Plain.Scan plain;
+int pieces;
+private Token plain(int p, int line, int column, Token before)
+{
+   final SimpleCharStream in = input_stream;
+   final Plain.Piece m = plain.at(in.text(), in.size(), p);
+   if (m == null) return null;
+   pieces++;
+   m.beginLine = m.endLine = line;
+   m.beginColumn = column;
+   m.endColumn = column + m.to - p - 1;
+   m.specialToken = before;
+   in.set(p, line, column, m.to - 1, line, m.endColumn);
+   return m;
+}
+
 public Token getNextToken()
 {
    if (curLexState != 2) return next(null);
@@ -5272,11 +5289,11 @@ public Token getNextToken()
          case ',': w = table.sign(COMMA, ","); break;
          case ')': w = table.sign(RBR, ")"); break;
          case '}': w = table.sign(RBC, "}"); break;
-         case '{': w = table.sign(LBC, "{"); break;
+         case '{': if (plain != null) { final Token m = plain(p, line, column, before); if (m != null) return m; } w = table.sign(LBC, "{"); break;
          case '\'': w = table.sign(op_57, "'"); break;
          case ']': w = y == '_' ? table.sign(ARSB, "]_") : table.sign(RSB, "]"); break;
          // `[]ASSUME` and `[]PROVE` are one token.
-         case '[': if (y != ']') w = table.sign(LSB, "["); else if (z != 'A' && z != 'P') w = table.sign(CASESEP, "[]"); break;
+         case '[': if (y != ']') { if (plain != null) { final Token m = plain(p, line, column, before); if (m != null) return m; } w = table.sign(LSB, "["); } else if (z != 'A' && z != 'P') w = table.sign(CASESEP, "[]"); break;
          case '(':
             if (y == '*')
             {
@@ -5297,7 +5314,7 @@ public Token getNextToken()
             break;
          case '|': if (y == '-' && z == '>') w = table.sign(MAPTO, "|->"); break;
          case '<':
-            if (y == '<') w = table.sign(LAB, "<<");
+            if (y == '<') { if (plain != null) { final Token m = plain(p, line, column, before); if (m != null) return m; } w = table.sign(LAB, "<<"); }
             else if (y == '=') { if (z != '>') w = table.sign(op_84, "<="); }
             else if (y == ' ') w = table.sign(op_85, "<");
             break;

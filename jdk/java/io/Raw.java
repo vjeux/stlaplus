@@ -8,6 +8,8 @@ public final class Raw {
   @Fx("gc") public static native void collect(Object[] a);
   /** Puts the next collection off while a specification is read. */
   @Fx("vm") public static native void reading(boolean on);
+  /** See `Lasting.soft`. */
+  @Fx("vm") public static native boolean soft(Object[] a);
   @Fx("vm") public static native int getInt(Object o, int at);
   @Fx("vm") public static native long getLong(Object o, int at);
   @Fx("vm") public static native Object getObject(Object o, int at);

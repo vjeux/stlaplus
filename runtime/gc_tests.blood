@@ -63,6 +63,7 @@ struct Lab { vm: VM, stacks: u32, lends: u32 }
     vm.st(G_REACH, std.num.max<u32>(reached, vm.gc.first + vm.gc.most))
     vm.st(G_BUDGET, std.num.min<u32>(vm.gc.round, vm.gc.most * LINES / 2))
     vm.st(G_STOP, 0)
+    { let k: u32 = 0; while k < SOFTS { setAt(vm.gc.soft, k, 0); k += 1 } }
     let id: u32 = 1
     while id < 16 { let k: u32 = 0; while k < T_WORDS { vm.setT(id, k, 0); k += 1 }; id += 1 }
 }
@@ -650,6 +651,249 @@ const WAYS: u32 = 7
 }
 test "a list that forgets, 60 blocks" { let (went, stayed) = provide { Os, std.Unsafe } { forgetting(60, 0, 1500, 20) }; assert went > 1000 && stayed > 1000 }
 test "a list that forgets, forced collections" { let (went, stayed) = provide { Os, std.Unsafe } { forgetting(60, 25, 1000, 10) }; assert went > 300 && stayed > 300 }
+
+/// `VM.soften`: arrays whose elements go when a collection goes through everything, some of them large. The test has up to six of them, and lets go of one now and then: something else is in its place soon, and nobody may empty that.
+/// Answers how many collections emptied them, how many left them as they were, how many elements these kept that nobody else had, and how often there was no memory.
+@overflow(wrap) fn softened(blocks: u32, stress: u32, steps: u32, seeds: u64, tight_: bool = false) -> (u64, u64, u64, u64) needs { Os, std.Unsafe } {
+    let lab = Lab.new(blocks, 0, stress, LIST, START_BUDGET, tight_)
+    let vm = lab.vm
+    let all: u64 = 0
+    let few: u64 = 0
+    let alone_: u64 = 0
+    let full: u64 = 0
+    let seed: u64 = 0
+    while seed < seeds {
+        lab.empty()
+        let th = lab.thread(1)
+        let base = vm.t(1, T_BASE)
+        th.sp = base + 48
+        let w = Web.empty()
+        let held: Vec<u64> = Vec.new()
+        while held.len() < 34 { held.push(NOBODY) }
+        let r = seed * 15485863 + 11
+        // Where each array is, and what is in it by what the test knows.
+        let soft: Vec<u32> = Vec.new()
+        let has: Vec<Vec<u64>> = Vec.new()
+        while soft.len() < 6 { soft.push(0); has.push(Vec.new()) }
+        let i: u32 = 0
+        while i < steps {
+            let k = next(mut r) % 100
+            vm.st(G_TIGHT, 0)
+            let h = next(mut r).to_u64() % 34
+            let s = next(mut r).to_u64() % 6
+            let rounds = vm.ld(G_ROUNDS)
+            if k < 6 {
+                // A new one, or none. In its place on the stack is what the last one was.
+                soft[s] = 0
+                has[s] = Vec.new()
+                vm.st(base + 40 + s.to_u32(), 0)
+                if k < 4 {
+                    let n = if next(mut r) % 8 == 0 { LARGE + next(mut r) % LARGE } else { 1 + next(mut r) % 60 }
+                    let a = try { Arr.new(n.to_i32(), C_Object, vm, mut th)?.r } catch { x => 0 }
+                    if a != 0 {
+                        vm.st(base + 40 + s.to_u32(), a)
+                        soft[s] = a
+                        while has[s].len() < n.to_u64() { has[s].push(NOBODY) }
+                        assert vm.soften(a)
+                        if next(mut r) % 3 == 0 { assert vm.soften(a) }
+                    }
+                }
+            } else if k < 40 {
+                let live: Vec<u64> = Vec.new()
+                for x in held { if x != NOBODY { live.push(x) } }
+                let id = try { w.node(vm, mut r, live, base, mut th)? } catch { x => NOBODY }
+                if id != NOBODY {
+                    if soft[s] != 0 && next(mut r) % 3 != 0 {
+                        let p = next(mut r).to_u64() % has[s].len()
+                        let ok = try { Arr { r: soft[s] }.set(p.to_i32(), w.at[id], C_Object, 0, vm)?; true } catch { x => false }
+                        assert ok
+                        has[s][p] = id
+                    } else { held[h] = id; vm.st(base + 4 + h.to_u32(), w.at[id]) }
+                } else {
+                    // Nobody hears that before these are empty.
+                    full += 1
+                    for a in soft { let p: u32 = 0; while a != 0 && p < vm.ld(a + 1) { assert vm.ld(a + 3 + p) == 0; p += 1 } }
+                }
+            } else if k < 55 { held[h] = NOBODY; vm.st(base + 4 + h.to_u32(), 0) } else if k < 72 {
+                let o = held[h]
+                let x = held[next(mut r).to_u64() % 34]
+                let way = next(mut r) % WAYS
+                if o != NOBODY { let _ = try { w.write(vm, mut r, o, x, way, base, mut th)?; true } catch { e => false } }
+            } else if k < 90 { let _ = try { alloc(A_BYTE, anySize(mut r), vm, mut th)? } catch { x => 0 } } else {
+                vm.st(base, 0)
+                if next(mut r) % 12 == 0 { vm.stv(G_ALL, 1) }
+                let whole = vm.wholly()
+                th.collect(vm)
+                if whole { all += 1 } else { few += 1 }
+                // What is there now is what somebody else has, and what a short one has left in the arrays. After one that goes through everything not a word more counts as alive.
+                let q: u64 = 0
+                while q < 6 {
+                    let p: u64 = 0
+                    while p < has[q].len() {
+                        let x = vm.ld(soft[q] + 3 + p.to_u32())
+                        if whole { assert x == 0; has[q][p] = NOBODY } else { assert x == (if has[q][p] == NOBODY || x == 0 { x } else { w.at[has[q][p]] }) }
+                        p += 1
+                    }
+                    q += 1
+                }
+                if whole { assert vm.walk() == vm.ld64(G_WORDS) } else { assert vm.lossless() }
+                // One place for each that is there, also for those that were said twice. An old one that nobody has any more keeps its place, like its memory, until a collection goes through everything.
+                let places: u64 = 0
+                let there: u64 = 0
+                let j: u32 = 0
+                while j < SOFTS { if at(vm.gc.soft, j) != 0 { places += 1 }; j += 1 }
+                for a in soft { if a != 0 { there += 1 } }
+                if whole { assert places == there } else { assert places >= there }
+            }
+            // If somebody went through everything meanwhile, the arrays have lost all, and else nothing: only the whole of one can be gone.
+            let q: u64 = 0
+            let gone = false
+            let kept = false
+            while q < 6 {
+                let p: u64 = 0
+                while p < has[q].len() {
+                    if has[q][p] != NOBODY { if vm.ld(soft[q] + 3 + p.to_u32()) == 0 { gone = true; has[q][p] = NOBODY } else { kept = true } }
+                    p += 1
+                }
+                q += 1
+            }
+            // What was written last can still be there after a collection before it.
+            if gone { assert vm.ld(G_ROUNDS) != rounds }
+            let seen = w.reached(held)
+            assert w.whole(vm, seen)
+            let roots_: Vec<u64> = Vec.new()
+            for x in held { roots_.push(x) }
+            for l in has { for x in l { roots_.push(x); if x != NOBODY && !seen[x] { alone_ += 1 } } }
+            assert w.whole(vm, w.reached(roots_))
+            i += 1
+        }
+        seed += 1
+    }
+    (all, few, alone_, full)
+}
+test "arrays that lose their elements, 60 blocks" { let (all, few, alone_, full) = provide { Os, std.Unsafe } { softened(60, 0, 3000, 25) }; assert all > 200 && few > 2000 && alone_ > 100000 }
+test "arrays that lose their elements, 6 blocks" { let (all, few, alone_, full) = provide { Os, std.Unsafe } { softened(6, 0, 3000, 25) }; assert all > 200 && few > 500 && full > 200 }
+test "arrays that lose their elements, forced collections" { let (all, few, alone_, full) = provide { Os, std.Unsafe } { softened(40, 30, 2000, 12) }; assert all > 100 && few > 300 && alone_ > 5000 }
+test "arrays that lose their elements, where little memory is saved" { let (all, few, alone_, full) = provide { Os, std.Unsafe } { softened(12, 0, 3000, 12, true) }; assert all > 500 }
+
+/// One thread's part: it has such an array of its own, and beside it a list of what it has put there. Each element is gone or still what it was, whoever has collected.
+@overflow(wrap) fn Lab.answering(lab: Lab, id: u32, steps: u32, seed: u64, over: std.sync.Atomic<u64>) -> (u64, u64) needs { Os } {
+    let vm = lab.vm
+    let th = lab.thread(id)
+    let base = vm.t(id, T_BASE)
+    th.sp = base + 2
+    let r = seed * 49979687 + id.to_u64() * 613
+    let n: u32 = 40
+    let a: u32 = 0
+    let mine: Vec<u32> = Vec.new()
+    let found: u64 = 0
+    let lost: u64 = 0
+    let i: u32 = 0
+    while i < steps {
+        th.poll(vm)
+        vm.st(G_TIGHT, 0)
+        // Now and then a new array: the old one goes.
+        if a == 0 || next(mut r) % 500 == 0 {
+            a = try { Arr.new(n.to_i32(), C_Object, vm, mut th)?.r } catch { x => 0 }
+            vm.st(base, a)
+            mine = Vec.new()
+            while mine.len() < n.to_u64() { mine.push(0) }
+            if a != 0 { assert vm.soften(a) }
+        }
+        if a != 0 {
+            let k = next(mut r) % n
+            let x = vm.ld(a + 3 + k)
+            if x == 0 {
+                if mine[k.to_u64()] != 0 { lost += 1 }
+                let mark = next(mut r) | 1
+                let v = try { IntArr.new(2 + (next(mut r) % 6).to_i32(), vm, mut th)?.r } catch { e => 0 }
+                if v != 0 { vm.st(v + 2, mark); let ok = try { Arr { r: a }.put(k.to_i32(), v, vm)?; true } catch { e => false }; assert ok; mine[k.to_u64()] = mark }
+            } else { found += 1; assert vm.cls(x) == A_INT && vm.ld(x + 2) == mine[k.to_u64()] }
+        }
+        let _ = try { alloc(A_BYTE, anySize(mut r), vm, mut th)? } catch { x => 0 }
+        if next(mut r) % 3000 == 0 { vm.stv(G_ALL, 1); th.collect(vm) } else if next(mut r) % 300 == 0 { th.collect(vm) }
+        i += 1
+    }
+    let _ = over.fetch_add(1, std.sync.Ordering.SeqCst)
+    th.outside(vm)
+    vm.setT(id, T_STATE, FREE)
+    (found, lost)
+}
+@overflow(wrap) fn answers(blocks: u32, stress: u32, steps: u32, seeds: u64) -> (u64, u64) needs { std.tasks.Tasks, Os, std.Unsafe } {
+    let lab = Lab.new(blocks, 0, stress)
+    let vm = lab.vm
+    let found = std.sync.Atomic.new(0u64)
+    let lost = std.sync.Atomic.new(0u64)
+    let over = std.sync.Atomic.new(0u64)
+    let seed: u64 = 0
+    while seed < seeds {
+        lab.empty()
+        let threads = 2 + (seed % 7).to_u32()
+        scope {
+            let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            let id: u32 = 1
+            while id <= threads { let me = id; let s = seed; tasks.push_linear(fork { let (f, l) = lab.answering(me, steps, s, over); let _ = found.fetch_add(f, std.sync.Ordering.SeqCst); let _ = lost.fetch_add(l, std.sync.Ordering.SeqCst) }); id += 1 }
+            tasks.drain_with() { move t => t.join_ok() }
+        }
+        assert vm.within()
+        seed += 1
+    }
+    (found.load(std.sync.Ordering.SeqCst), lost.load(std.sync.Ordering.SeqCst))
+}
+/// All threads say it at the same time, with several arrays each: every one has a place of its own afterwards. Answers how many there were in all.
+@overflow(wrap) fn atOnce(seeds: u64) -> u64 needs { std.tasks.Tasks, Os, std.Unsafe } {
+    let lab = Lab.new(60, 0, 0)
+    let vm = lab.vm
+    let all: u64 = 0
+    let seed: u64 = 0
+    while seed < seeds {
+        lab.empty()
+        let th = lab.thread(1)
+        let base = vm.t(1, T_BASE)
+        let threads: u32 = 8
+        let each: u32 = 50
+        th.sp = base + threads * each
+        let i: u32 = 0
+        while i < threads * each { let a = try { Arr.new(2, C_Object, vm, mut th)?.r } catch { x => 0 }; assert a != 0; vm.st(base + i, a); i += 1 }
+        let ready = std.sync.Atomic.new(0u32)
+        scope {
+            let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            let id: u32 = 0
+            while id < threads {
+                let me = id
+                tasks.push_linear(fork {
+                    let _ = ready.fetch_add(1, std.sync.Ordering.SeqCst)
+                    let turns: u32 = 0
+                    while ready.load(std.sync.Ordering.SeqCst) < threads && turns < 100000000 { turns += 1 }
+                    let k: u32 = 0
+                    while k < each { assert vm.soften(vm.ld(base + me * each + k)); k += 1 }
+                })
+                id += 1
+            }
+            tasks.drain_with() { move t => t.join_ok() }
+        }
+        i = 0
+        while i < threads * each {
+            let a = vm.ld(base + i)
+            let places: u32 = 0
+            let k: u32 = 0
+            while k < SOFTS { if at(vm.gc.soft, k) == a { places += 1 }; k += 1 }
+            assert places == 1
+            all += 1
+            i += 1
+        }
+        // With no place left it is an array like any other.
+        i = 0
+        while i < SOFTS { let _ = casAt(vm.gc.soft, i, 0, 1); i += 1 }
+        assert vm.soften(vm.ld(base)) && !vm.soften(HEAP_START + 7) && !vm.soften(0)
+        th.outside(vm)
+        seed += 1
+    }
+    all
+}
+test "8 threads that name such arrays at the same time" { let all = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os, std.Unsafe } { atOnce(400) }; assert all == 160000 }
+test "2 to 8 threads with such arrays" { let (found, lost) = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os, std.Unsafe } { answers(120, 0, 15000, 14) }; assert found > 100000 && lost > 2000 }
+test "2 to 8 threads with such arrays, forced collections" { let (found, lost) = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os, std.Unsafe } { answers(120, 60, 5000, 10) }; assert found > 20000 && lost > 1000 }
 
 /// Several threads write into the same old objects at the same time, while others collect. Each has places of its own there, and all of them make new objects for these. Answers how many collections didn't go through everything.
 @overflow(wrap) fn Lab.sharing(lab: Lab, id: u32, from: u32, many: u32, steps: u32, seed: u64) -> u64 needs { Os } {
