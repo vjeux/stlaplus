@@ -111,6 +111,18 @@ public class LevelNode extends SemanticNode {
   }
   /** Lets go of the nodes in them. */
   public static void forget() { java.util.Arrays.fill(Two.ALL, null); }
+  /** sTLA+: the level and 1 if `Quick` has found it, else 0. */
+  byte quick;
+  /** sTLA+: from now on, all that SANY's own check finds out is there, for the specifications that have been read until now. Who reads one of the fields above by himself needs that before. The getters do it. */
+  public static void settle() { Quick.settle(); }
+  /** sTLA+: a class of the user's uses one of SANY's classes. It can read each public field at any time, and nobody hears of that. So from now on SANY's own check does everything, at once. */
+  public static void watched() { Quick.watched(); }
+  /** sTLA+: nobody needs the specifications any more that were read until now. */
+  public static void end() { Quick.forget(); }
+  /** sTLA+: the parameters that count for the level, as in `getLevelParams`. There may be constants among them, or not. So it's enough for somebody who knows what the parameters stand for, but has nothing to put in place of a constant. */
+  public final java.util.Set<SymbolNode> getLevelNames() { final java.util.Set<SymbolNode> n = Quick.names(this); return n != null ? n : this.getLevelParams(); }
+  /** sTLA+: whoever asks for more than the level needs what SANY's own check says. SANY's own operators have it from the beginning. */
+  final void whole() { if (Quick.some && this.getKind() != BuiltInKind) Quick.settle(); }
   static final HashSet<ArgLevelParam> NO_ARGUMENTS = new HashSet<>() { @Override public boolean add(ArgLevelParam p) { throw new IllegalStateException("a set that several nodes have"); } };
 
 /***************************************************************************
@@ -162,6 +174,7 @@ public int levelChecked   = 0 ;
    * @return Whether the level-checking process succeeded.
    */
   public boolean levelCheck(Errors errors) {
+    if (!(this instanceof ModuleNode)) Quick.settle(); else if (Quick.check((ModuleNode) this)) return true; // sTLA+
     return this.levelCheck(this.levelChecked + 1, errors);
   }
 
@@ -266,12 +279,14 @@ public int levelChecked   = 0 ;
 *  <li>3 for temporal formula</ul>                                         *
 ***************************************************************************/
   public int getLevel(){
+    final int q = this.quick; if (q != 0 && (Quick.at == null || Quick.at != Thread.currentThread())) return q - 1; if (this.levelChecked == 0) this.whole(); // sTLA+
     if (this.levelChecked == 0)
       {throw new WrongInvocationException("getLevel called before levelCheck");};
     return this.level;
   }
 
   public HashSet<SymbolNode> getLevelParams(){
+    this.whole(); // sTLA+
     /***********************************************************************
     * Seems to return a HashSet of OpDeclNode objects.  Presumably, these  *
     * are the parameters from the local context that contribute to the     *
@@ -283,6 +298,7 @@ public int levelChecked   = 0 ;
    }
 
   public HashSet<SymbolNode> getAllParams(){
+    this.whole(); // sTLA+
     /***********************************************************************
     * Returns a HashSet of OpDeclNode objects, which are the parameters    *
     * from the local context that appear within the object.                *
@@ -293,6 +309,7 @@ public int levelChecked   = 0 ;
    }
 
   public HashSet<SymbolNode> getNonLeibnizParams(){
+    this.whole(); // sTLA+
     /***********************************************************************
     * Returns a HashSet of OpDeclNode objects, which is the subset of      *
     * parameters returned by getAllParams() that appear within a           *
@@ -304,6 +321,7 @@ public int levelChecked   = 0 ;
    }
 
   public SetOfLevelConstraints getLevelConstraints(){
+    this.whole(); // sTLA+
     /***********************************************************************
     * This is a HashMap of elements whose key is a SymbolNode and whose    *
     * value is an int.  An entry in this table means that the              *
@@ -315,6 +333,7 @@ public int levelChecked   = 0 ;
    }
 
   public SetOfArgLevelConstraints getArgLevelConstraints() {
+    this.whole(); // sTLA+
     /***********************************************************************
     * An element in this HashMap has key that is a ParamAndPosition and    *
     * value that is an int.  Such an element with key k and value v means  *
@@ -328,6 +347,7 @@ public int levelChecked   = 0 ;
    }
 
   public HashSet<ArgLevelParam> getArgLevelParams(){
+    this.whole(); // sTLA+
     /***********************************************************************
     * Seems to return a HashSet of ArgLevelParam objects.  (See            *
     * ArgLevelParam.java for an explanation of those objects.)             *
@@ -385,6 +405,7 @@ public int levelChecked   = 0 ;
     return rval ;
    }
   public String levelDataToString() {
+    this.whole(); // sTLA+
     /***********************************************************************
     * Used to print out level information in debugging mode.  The default  *
     * implementation just prints defaultLevelDataToString().  However,     *

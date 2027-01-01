@@ -11,7 +11,7 @@ import java.util.Random;
  *
  *   java LevelSpecs.java DIR HOW-MANY [FIRST]
  *
- * For `Semantic.java`: TLC's classes and those of `overlay/` have to print the same.
+ * For `Semantic.java` and `Levels.java`: TLC's classes and those of `overlay/` have to print the same.
  */
 public class LevelSpecs {
   static Random r;
@@ -98,6 +98,8 @@ public class LevelSpecs {
 
   static int top() { return n(8) == 0 ? 3 : n(3); }
 
+  /** A module with nothing but declarations, for an INSTANCE. */
+  static String bare;
   static String module(String name, String other) {
     StringBuilder b = new StringBuilder("---- MODULE " + name + " ----\nEXTENDS Naturals, Sequences\nCONSTANTS C, D" + (n(3) == 0 ? ", Op(_)" : "") + "\nVARIABLES x, y\n"); defs = new ArrayList<>(); fresh = 0; if (b.indexOf("Op(_)") > 0 && n(5) != 0) defs.add(new Def("Op", 1, false)); int k = 4 + n(12), a = 0;
     for (int i = 0; i < k; ) {
@@ -108,6 +110,8 @@ public class LevelSpecs {
       int t = top(); for (Def d : l) { b.append(define(d, 1 + n(4), n(4) == 0 ? top() : t, List.of(), List.of())).append("\n"); if (!defs.contains(d)) defs.add(d); }
     }
     if (other != null) b.append(n(2) == 0 ? "I == INSTANCE " + other + " WITH C <- " + expr(2, n(2), List.of(), List.of()) + ", D <- " + expr(1, n(2), List.of(), List.of()) + "\n" : "I(q) == INSTANCE " + other + " WITH x <- " + expr(2, 1, List.of("q"), List.of()) + "\n");
+    if (other != null && n(3) == 0) b.append(one("J == LET K == INSTANCE " + other + " WITH C <- " + expr(1, n(3), List.of(), List.of()) + ", D <- 2 IN x\n", "INSTANCE " + other + "\n", "J == INSTANCE " + other + "\n"));
+    if (bare != null) b.append(one("B == ", "", "B(q) == ")).append("INSTANCE " + bare + " WITH C <- " + expr(2, n(4), List.of(), List.of()) + (n(2) == 0 ? "" : ", x <- " + expr(1, n(3), List.of(), List.of())) + "\n");
     while (n(3) == 0 && a++ < 3) b.append("ASSUME ").append(expr(3, 0, List.of(), List.of())).append("\n");
     if (n(4) == 0) b.append("THEOREM ").append(expr(3, 3, List.of(), List.of())).append("\n");
     return b.append("====\n").toString();
@@ -116,8 +120,9 @@ public class LevelSpecs {
   public static void main(String[] a) throws Exception {
     Path d = Files.createDirectories(Path.of(a[0])); int many = Integer.parseInt(a[1]), first = a.length > 2 ? Integer.parseInt(a[2]) : 1;
     for (int i = first; i < first + many; i++) {
-      r = new Random(i * 7919L + 13); wrong = n(3) == 0; String m = "V" + i; boolean two = n(4) == 0;
-      if (two) Files.writeString(d.resolve(m + "i.tla"), module(m + "i", null)); Files.writeString(d.resolve(m + ".tla"), module(m, two ? m + "i" : null));
+      r = new Random(i * 7919L + 13); wrong = n(3) == 0; String m = "V" + i; boolean two = n(4) == 0; bare = null;
+      if (two) Files.writeString(d.resolve(m + "i.tla"), module(m + "i", null)); if (n(6) == 0) { bare = m + "b"; Files.writeString(d.resolve(bare + ".tla"), "---- MODULE " + bare + " ----\nCONSTANT C\n" + (n(2) == 0 ? "VARIABLE x\n" : "CONSTANT x\n") + "====\n"); }
+      Files.writeString(d.resolve(m + ".tla"), module(m, two ? m + "i" : null));
     }
     System.out.println(many + " modules in " + d);
   }

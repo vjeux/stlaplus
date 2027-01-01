@@ -218,11 +218,14 @@ pub fn spinLock(l: std.sync.Atomic<u32>) {
     }
 }
 @inline(always) pub fn spinUnlock(l: std.sync.Atomic<u32>) { l.store(0, std.sync.Ordering.Release) }
-/// Volatile 64-bit values take two words, so a lock keeps the halves together. The address picks one of 64.
+/// A lock for a number with 64 bits that takes two words, so that nobody sees half of it. The address picks one of 64. See `VM.getJv`.
 @inline(always) @overflow(wrap) pub fn VM.lockLong(vm: VM, a: u32) { let l: [std.sync.Atomic<u32>] = vm.longLocks.view_of(); spinLock(l[((a >> 1) & 63) << 4]) }
 @inline(always) @overflow(wrap) pub fn VM.unlockLong(vm: VM, a: u32) { let l: [std.sync.Atomic<u32>] = vm.longLocks.view_of(); spinUnlock(l[((a >> 1) & 63) << 4]) }
-@overflow(wrap) pub fn VM.getJv(vm: VM, o: u32, k: u32) -> i64 { vm.lockLong(o + k); let v = vm.ld64(o + k); vm.unlockLong(o + k); v.to_i64() }
-@overflow(wrap) pub fn VM.putJv(vm: VM, o: u32, k: u32, v: i64) { vm.lockLong(o + k); vm.st64(o + k, v.to_u64()); vm.unlockLong(o + k) }
+/// The same at an odd word.
+pub fn VM.oddJ(vm: VM, a: u32) -> i64 { vm.lockLong(a); let v = vm.ld64(a); vm.unlockLong(a); v.to_i64() }
+pub fn VM.oddJset(vm: VM, a: u32, v: i64) -> i64 { vm.lockLong(a); let o = vm.ld64(a); vm.st64(a, v.to_u64()); vm.unlockLong(a); o.to_i64() }
+pub fn VM.oddJcas(vm: VM, a: u32, old: i64, new: i64) -> bool { vm.lockLong(a); let ok = vm.ld64(a) == old.to_u64(); if ok { vm.st64(a, new.to_u64()) }; vm.unlockLong(a); ok }
+@overflow(wrap) pub fn VM.oddJadd(vm: VM, a: u32, d: i64) -> i64 { vm.lockLong(a); let o = vm.ld64(a); vm.st64(a, o + d.to_u64()); vm.unlockLong(a); o.to_i64() }
 pub fn VM.getDv(vm: VM, o: u32, k: u32) -> f64 { std.f64.from_bits(vm.getJv(o, k).to_u64()) }
 pub fn VM.putDv(vm: VM, o: u32, k: u32, v: f64) { vm.putJv(o, k, v.to_bits().to_i64()) }
 
@@ -343,6 +346,9 @@ pub fn frem(a: f32, b: f32) -> f32 { a % b }
     m[p].store(cls, std.sync.Ordering.Relaxed)
     p
 }
+
+/// The same for an object whose first field is a number with 64 bits that many threads use: it begins at an odd word, and so the field is at an even one, see `VM.getJv`.
+@inline(always) @overflow(wrap) pub fn allocWide(cls: u32, n: u32, vm: VM, mut th: Th) -> u32 needs { Os } fails { Ex } { let r = alloc(cls, n + 1, vm, mut th)?; if (r & 1) == 0 { vm.st(r + 1, cls); r += 1 }; r }
 
 // ---------------------------------------------------------------- arrays
 

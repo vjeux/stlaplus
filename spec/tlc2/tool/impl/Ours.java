@@ -19,7 +19,7 @@ public final class Ours {
   /** The same for a method that gets the values of its arguments. TLC calls it at once if it has none and is `final`: so whose it is has to be known before. */
   static tlc2.value.impl.Value get(Method m, int level) { brings(m); final tlc2.value.impl.Value v = tlc2.value.impl.MethodValue.get(m, level); if (is(m.getDeclaringClass())) { all.add(v); return v; } return tlc2.value.impl.Claims.theirs(v); }
   /** One that works out its arguments itself, or does something later: it gets TLC's evaluator and the states. If it is the user's, nobody knows what it does with them. */
-  static void works(Method m) { brings(m); if (!is(m.getDeclaringClass())) tlc2.value.impl.Foreign.comes(); }
+  static void works(Method m) { brings(m); if (!is(m.getDeclaringClass())) { tlc2.value.impl.Foreign.comes(); tla2sany.semantic.LevelNode.watched(); } } // it gets nodes of SANY, and can read all of their fields
   static void brings(Method m) { if (!is(m.getDeclaringClass())) { tlc2.value.impl.Claims.brings = true; look(m); } }
   /** An operator of the user's: whether its class can bring values that nobody here knows. If so, TLC does everything itself, from before the first evaluation on. In Java nobody asks: that is only for tests. */
   static void look(Method m) {

@@ -147,8 +147,11 @@ public File(String parent, String child) { known(child); path = parent == null ?
   public static File createTempFile(String prefix, String suffix, File directory) throws IOException {
     if (prefix.length() < 3) throw new IllegalArgumentException("Prefix string \"" + prefix + "\" too short: length must be at least 3");
     Random r = new Random();
+    prefix = new File(prefix).getName();
     while (true) {
-      File f = new File(directory == null ? new File(System.temp()) : directory, prefix + Long.toUnsignedString(r.nextLong()) + (suffix == null ? ".tmp" : suffix));
+      String name = prefix + Long.toUnsignedString(r.nextLong()) + (suffix == null ? ".tmp" : suffix);
+      File f = new File(directory == null ? new File(System.temp()) : directory, name);
+      if (!name.equals(f.getName())) throw new IOException("Unable to create temporary file, " + name);
       if (f.createNewFile()) return f;
     }
   }

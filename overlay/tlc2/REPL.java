@@ -196,7 +196,7 @@ public class REPL {
             try {
                 expr = reader.readLine(prompt);
                 String res = processInput(expr);
-                stla.Memory.forget(); // sTLA+: each input is a specification of its own
+                stla.Memory.forget(); tla2sany.semantic.LevelNode.end(); // sTLA+: each input is a specification of its own
                 if (res.equals("")) {
                     continue;
                 }

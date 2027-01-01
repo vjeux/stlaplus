@@ -25,6 +25,7 @@ public interface Collection<E> extends Iterable<E> {
   void clear();
   boolean equals(Object o);
   int hashCode();
-  default Stream<E> stream() { return Stream.over(iterator()); }
+  default Spliterator<E> spliterator() { return new Spliterator<>(Stream.later(this)); }
+  default Stream<E> stream() { return Stream.late(this); }
   default Stream<E> parallelStream() { return stream(); }
 }

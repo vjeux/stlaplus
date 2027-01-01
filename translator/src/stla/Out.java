@@ -342,19 +342,20 @@ final class Out {
     if (args.endsWith(", ")) args = args.substring(0, args.length() - 2);
     String init = "this." + m.name + "(" + args + ")" + ((m.fx & Model.THR) != 0 ? "?" : "");
     s.append("pub fn ").append(c.name).append('.').append(m.name.replaceFirst("^init", "new")).append('(').append(ps).append("vm: VM, mut th: Th) -> ").append(c.name).append(Body.effects(fx)).append(" {\n");
+    String alloc = c.flat.equals("java.util.concurrent.atomic.AtomicLong") ? "allocWide" : "alloc";
     if (b.lasts(c)) {
       // Something can be collected before the constructor begins.
       if ((m.fx & Model.VM) != 0) init = "this." + m.name + "(" + as + "vm.again(this.r)" + ((m.fx & Model.TH) != 0 ? ", mut th" : "") + ")" + ((m.fx & Model.THR) != 0 ? "?" : "");
       s.append("    let sf = th.enter(1, 1, vm)?\n");
-      s.append("    let this = ").append(c.name).append(" { r: alloc(C_").append(c.name).append(", ").append(c.words).append(", vm, mut th)? }.keep(sf, 0, vm)\n");
+      s.append("    let this = ").append(c.name).append(" { r: ").append(alloc).append("(C_").append(c.name).append(", ").append(c.words).append(", vm, mut th)? }.keep(sf, 0, vm)\n");
       s.append("    Lasting.add(Object { r: this.r }, vm, mut th)?\n    th.sp = sf\n");
       s.append("    ").append(init).append("\n    published()\n    return this\n}\n");
     } else if ((m.fx & Model.GC) != 0) {
       s.append("    let sf = th.enter(1, 1, vm)?\n");
-      s.append("    let this = ").append(c.name).append(" { r: alloc(C_").append(c.name).append(", ").append(c.words).append(", vm, mut th)? }.keep(sf, 0, vm)\n");
+      s.append("    let this = ").append(c.name).append(" { r: ").append(alloc).append("(C_").append(c.name).append(", ").append(c.words).append(", vm, mut th)? }.keep(sf, 0, vm)\n");
       s.append("    ").append(init).append("\n    published()\n    return leave(this, sf, mut th)\n}\n");
     } else {
-      s.append("    let this = ").append(c.name).append(" { r: alloc(C_").append(c.name).append(", ").append(c.words).append(", vm, mut th)? }\n");
+      s.append("    let this = ").append(c.name).append(" { r: ").append(alloc).append("(C_").append(c.name).append(", ").append(c.words).append(", vm, mut th)? }\n");
       s.append("    ").append(init).append("\n    published()\n    return this\n}\n");
     }
   }

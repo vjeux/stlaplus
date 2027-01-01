@@ -309,9 +309,20 @@ Specifications ask for the same thing again and again. In 764 of them that a pro
 - **There was no error and no warning on the way.** TLC prints its very first warning twice, so whoever warns has to do it again (`AnswerThatWarns`).
 - **An answer counts as many expressions as it took to work it out,** because that number decides when there is code (`AnswersThatCount`), and stops an evaluation that takes too long. If somebody has to look at the number on the way, it is worked out.
 
+**A loop keeps its last values, too, by what it reads** (`Reads`). \E x \in S : p, \A x \in S : p, {x \in S : p}, [x \in S |-> e] and CHOOSE x \in S : p are worked out member by member. So that is often the most expensive thing that a definition does, and often it only looks at a small part of what the definition has got: `{i \in 1..s.objs.size : At(s.objs, i).state = "failed"}` reads `s.objs`, and it has the same value as before, whatever else has changed in `s`. In 764 specifications made from TypeScript, loops of that kind are 15 % of all expressions that are worked out.
+
+The question is then not the arguments of a definition, but the values of all that the loop's text reads of the names around it. Everything else is as above, with the same table. These are the reasons why nothing is left out of the question:
+
+- **Each name in the text counts that isn't the loop's own:** those that it binds itself, or a loop, a LET, a LAMBDA or an EXCEPT (`@`) inside of it. That goes for its bounds as well as for its body, and for the place that an EXCEPT changes (`answers/LoopReadsThePlaceOfAnExcept`).
+- **Only `r.f`, `r.f.g` and `r.f.g.h` count for less than the whole of `r`,** and only if nothing else in the loop asks for more of it. If the loop has `s.r` and `s.r.m`, all of `s.r` counts.
+- **What a definition of a module comes to depends on its arguments alone,** or there is no question: it has to be `solid` and `still`, as above. So has a constant (`answers/LoopWithAConstantThatGetsListed`).
+- **Whatever isn't known here has no question at all:** a variable, a prime, `ENABLED`, `UNCHANGED`, an operator that the definition has got as an argument, an operator of a LET around the loop, more than three things that are read, and a text with more than 600 expressions. In an instance that puts something in place of a name, nobody asks either.
+- **{e : x \in S} keeps nothing:** it comes out unsorted, so it can still change.
+- **A value that isn't there yet stays so.** If one of the names has no value yet, because nobody has asked for it, the loop is worked out as before: nothing is worked out in order to ask a question, so nothing fails that TLC doesn't come to.
+
 **How deep the stack gets** is the only difference. A call whose answer is there needs less of it, so a specification that comes to the end of the stack here comes there later than without the table. But TLC comes there first in any case, because its evaluator needs several times as much for each call: with a stack of 1 MB, a definition that calls itself ends TLC between 200 and 400 calls, and sTLA+ between 1,600 and 3,200 without the table.
 
-**Nothing stays in memory for it.** Each thread has 2,048 places, and an answer takes the place of the one before. The collector empties them when it goes through everything (`Lasting.soft`), and with little memory it does that each time. Sets, functions and sequences count as they are, so a large one can be in there until then.
+**Nothing stays in memory for it.** Each thread has 2,048 places for definitions and 256 for loops. Each question belongs to two of them, and a new answer takes that of the older one. The collector empties them when it goes through everything (`Lasting.soft`), and with little memory it does that each time. Sets, functions and sequences count as they are, so a large one can be in there until then.
 
 **When it isn't worth it, nobody asks.** To compare the arguments costs as much as ten expressions, or three if the answer is there. Each definition counts what that has brought. If it was too little, its calls go the usual way for a while, and each time twice as long. Definitions with fewer than six expressions never ask.
 

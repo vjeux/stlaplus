@@ -28,6 +28,14 @@ pub fn VM.place(vm: VM, at: u32, l: [u32]) needs { Os } { Os.words(at.to_u64(), 
 @inline(always) @overflow(wrap) pub fn VM.pair(vm: VM, r: u32, k: u32) -> u64 { let m: [std.sync.Atomic<u64>] = vm.wide.view_of(); assert m.len() == WHOLE / 2; m[(r >> 1).to_u64() + k.to_u64() + 1].load(std.sync.Ordering.Relaxed) }
 @inline(always) @overflow(wrap) pub fn VM.pairSet(vm: VM, r: u32, k: u32, v: u64) { let m: [std.sync.Atomic<u64>] = vm.wide.view_of(); assert m.len() == WHOLE / 2; m[(r >> 1).to_u64() + k.to_u64() + 1].store(v, std.sync.Ordering.Relaxed) }
 
+/// A number with 64 bits that several threads use, a volatile one or one of `java.util.concurrent.atomic`. At an even word it is one number of `wide`, and one access does it. At an odd one that takes two, with a lock around them.
+/// The address alone says which of the two it is, so all who use a number do the same: compiled code, reflection, the interpreter. Static fields of this kind are at even words (`Build.layout`), and so is what an `AtomicLong` has (`allocWide`). In an object of another class it depends on where the object is.
+@inline(always) pub fn VM.getJv(vm: VM, o: u32, k: u32) -> i64 { if ((o ^ k) & 1) == 0 { let m: [std.sync.Atomic<u64>] = vm.wide.view_of(); assert m.len() == WHOLE / 2; m[((o.to_u64() + k.to_u64()) >> 1)].load(std.sync.Ordering.SeqCst).to_i64() } else { vm.oddJ(o + k) } }
+@inline(always) pub fn VM.putJv(vm: VM, o: u32, k: u32, v: i64) { if ((o ^ k) & 1) == 0 { let m: [std.sync.Atomic<u64>] = vm.wide.view_of(); assert m.len() == WHOLE / 2; m[((o.to_u64() + k.to_u64()) >> 1)].store(v.to_u64(), std.sync.Ordering.SeqCst) } else { let _ = vm.oddJset(o + k, v) } }
+@inline(always) pub fn VM.casJ(vm: VM, a: u32, old: i64, new: i64) -> bool { if (a & 1) != 0 { return vm.oddJcas(a, old, new) }; let m: [std.sync.Atomic<u64>] = vm.wide.view_of(); assert m.len() == WHOLE / 2; let (_, ok) = m[(a >> 1).to_u64()].compare_exchange(old.to_u64(), new.to_u64(), std.sync.Ordering.SeqCst, std.sync.Ordering.SeqCst); ok }
+@inline(always) pub fn VM.addJ(vm: VM, a: u32, d: i64) -> i64 { if (a & 1) != 0 { return vm.oddJadd(a, d) }; let m: [std.sync.Atomic<u64>] = vm.wide.view_of(); assert m.len() == WHOLE / 2; m[(a >> 1).to_u64()].fetch_add(d.to_u64(), std.sync.Ordering.SeqCst).to_i64() }
+@inline(always) pub fn VM.swapJ(vm: VM, a: u32, v: i64) -> i64 { if (a & 1) != 0 { return vm.oddJset(a, v) }; let m: [std.sync.Atomic<u64>] = vm.wide.view_of(); assert m.len() == WHOLE / 2; m[(a >> 1).to_u64()].swap(v.to_u64(), std.sync.Ordering.SeqCst).to_i64() }
+
 /// Copies elements that take whole words. Works for overlapping ranges.
 @overflow(wrap) pub fn VM.words(vm: VM, from: u32, to: u32, n: u32) needs { Os } {
     if n > 8 { Os.copy32(to.to_u64(), from.to_u64(), n.to_u64()); return () }

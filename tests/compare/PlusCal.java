@@ -1,77 +1,23 @@
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Random;
+package pcal;
 
-/**
- * Writes modules with the words that SANY looks for to find out whether an algorithm in PlusCal and its translation still belong together: at each place of a line, cut off, twice, after tabs and after letters
- * that need several bytes, before and behind the module, with options, with other checksums. Then run `Trees.java` with `-Dpcal=true` over them.
- *
- *   java PlusCal.java DIR SEED COUNT [MODULE...]
- *
- * MODULE: modules with an algorithm and its translation. Half of the new ones are made from these, by changing some lines.
- */
+import java.nio.file.*;
+import java.util.*;
+
+/** Whether the shorter ways of `Validator` to take tabs out and to find "PlusCal" do the same as TLC's: `java pcal.PlusCal SEED ROUNDS [FILES...]`, with lines made by chance and with the lines of files. Ends with 1 if not. */
 public class PlusCal {
-  static final String[] WORDS = {"algorithm", "--algorithm", "--fair algorithm", "--algorithm A", "PlusCal", "PlusCal options (-termination)", "PlusCal options (-wf)", "PlusCal options (-label)", "options",
-    "PlusCal options", "PlusCal options (", "PlusCal options -wf", "PlusCal options (-wf", "PlusCal options (-none)", "PlusCal options (wf, label)", "PlusCal options (-lineWidth 3)", "PlusCal options (-lineWidth x)", "PlusCal  options()",
-    "BEGIN TRANSLATION", "END TRANSLATION", "BEGIN  TRANSLATION", "TRANSLATION", "BEGIN", "END", "algorith", "lgorithm", "aalgorithm", "algoralgorithm", "algorithalgorithm", "PlusCa", "lusCal", "PlusPlusCal", "PlusCalPlusCal",
-    "RANSLATION", "TRANSLATIO", "TRANSTRANSLATION", "TRANSLATIONTRANSLATION", "BEGIN TRANSLATION (chksum(pcal) = \"12ab\" /\\ chksum(tla) = \"34cd\")", "Algorithm", "ALGORITHM", "pluscal", "====", "----"};
-  static final String[] BEFORE = {"", " ", "  ", "\t", "\t ", "x", "\u00e9", "\u7b97\u6cd5", "\ud835\udc00", "-", "--", "(", "a", "al", "P", "T", "\"", "0123456789 "};
-
+  static int bad, found, none, tabs;
+  static String find(boolean ours, Vector<String> l, int one, int two) { IntPair p = new IntPair(one, two); String r; try { if (ours) Validator.findPlusCal(l, p); else ParseAlgorithm.FindToken("PlusCal", l, p, ""); r = "found"; } catch (Throwable e) { r = e.getClass().getName() + " " + e.getMessage(); } return r + " " + p.one + " " + p.two; }
+  static void check(List<String> text, Random r) {
+    Vector<String> a = trans.removeTabs(text), b = Validator.removeTabs(text); /* the places count as well: an exception in a broken algorithm says how many there are */ if (!a.equals(b) || a.capacity() != b.capacity()) { bad++; System.out.println("TABS " + text + " " + a + " " + b); } for (String l : text) if (l.indexOf('\t') >= 0) tabs++;
+    List<int[]> from = new ArrayList<>(); from.add(new int[] {0, 0}); for (int i = 0; i < 4 && !a.isEmpty(); i++) { int one = r.nextInt(a.size()); from.add(new int[] {one, r.nextInt(a.elementAt(one).length() + 1)}); } from.add(new int[] {a.size(), 0});
+    for (int[] f : from) { String x = find(false, a, f[0], f[1]), y = find(true, a, f[0], f[1]); if (x.startsWith("found")) found++; else none++; if (!x.equals(y)) { if (bad++ < 5) System.out.println("FIND " + text + " from " + f[0] + "," + f[1] + ": " + x + " | " + y); }
+      // the place where the other methods go on
+      int k = 0; int one = f[0], two = f[1]; while (k++ < 5) { String u = find(false, a, one, two), v = find(true, a, one, two); if (!u.equals(v)) { bad++; break; } if (!u.startsWith("found")) break; String[] w = u.split(" "); one = Integer.parseInt(w[1]); two = Integer.parseInt(w[2]); } }
+  }
   public static void main(String[] a) throws Exception {
-    Path dir = Path.of(a[0]);
-    Random r = new Random(Long.parseLong(a[1]));
-    int count = Integer.parseInt(a[2]);
-    for (int i = 0; i < count; i++) {
-      String name = "P" + i, text;
-      if (a.length > 3 && i % 2 == 0) {
-        Path from = Path.of(a[3 + r.nextInt(a.length - 3)]);
-        name = from.getFileName().toString().replace(".tla", "");
-        text = change(new String(Files.readAllBytes(from), StandardCharsets.UTF_8), r);
-      } else text = fresh(name, r);
-      Path to = Files.createDirectories(dir.resolve("p" + i)).resolve(name + ".tla");
-      Files.write(to, text.getBytes(StandardCharsets.UTF_8));
-    }
-  }
-
-  static String piece(Random r) { return BEFORE[r.nextInt(BEFORE.length)] + WORDS[r.nextInt(WORDS.length)] + (r.nextInt(3) == 0 ? BEFORE[r.nextInt(BEFORE.length)] : ""); }
-  static String comment(Random r) {
-    StringBuilder b = new StringBuilder();
-    for (int n = r.nextInt(4); n >= 0; n--) b.append(r.nextInt(3) == 0 ? " " : "").append(piece(r));
-    String s = b.toString().replace("(*", "(").replace("*)", ")");
-    return switch (r.nextInt(3)) { case 0 -> "\\*" + s; case 1 -> "(*" + s + "*)"; default -> "(*\n" + s + "\n*)"; };
-  }
-
-  static String fresh(String name, Random r) {
-    String end = r.nextInt(4) == 0 ? "\r\n" : "\n";
-    StringBuilder b = new StringBuilder();
-    if (r.nextInt(3) == 0) b.append(piece(r)).append('\n');
-    b.append("---- MODULE ").append(name).append(" ----\n");
-    for (int n = r.nextInt(6); n >= 0; n--) b.append(r.nextInt(3) == 0 ? "D" + n + " == " + n + " " : "").append(comment(r)).append('\n');
-    b.append("====\n");
-    if (r.nextInt(3) == 0) b.append(piece(r)).append('\n');
-    return b.toString().replace("\n", end);
-  }
-
-  static String change(String text, Random r) {
-    List<String> l = new ArrayList<>(List.of(text.split("\n", -1)));
-    for (int n = r.nextInt(4); n > 0; n--) {
-      List<Integer> with = new ArrayList<>();
-      for (int i = 0; i < l.size(); i++) if (l.get(i).contains("algorithm") || l.get(i).contains("PlusCal") || l.get(i).contains("TRANSLATION")) with.add(i);
-      int at = with.isEmpty() || r.nextInt(3) == 0 ? r.nextInt(l.size()) : with.get(r.nextInt(with.size()));
-      String s = l.get(at);
-      switch (r.nextInt(7)) {
-        case 0 -> l.add(at, comment(r));
-        case 1 -> l.remove(at);
-        case 2 -> l.add(at, s);
-        case 3 -> l.set(at, s.replace("PlusCal", "").replace("algorithm", r.nextBoolean() ? "algorith" : "algorithm"));
-        case 4 -> l.set(at, s.replaceFirst("^ +", "\t"));
-        case 5 -> { if (!s.isEmpty()) { int k = r.nextInt(s.length()); l.set(at, s.substring(0, k) + (char) ('a' + r.nextInt(26)) + s.substring(k + 1)); } }
-        default -> { for (int i = 0; i < l.size(); i++) if (r.nextInt(2) == 0) l.set(i, l.get(i).replace("PlusCal", "Pluscal")); }
-      }
-    }
-    return String.join("\n", l);
+    Random r = new Random(Long.parseLong(a[0])); String[] parts = {" ", " ", "  ", "\t", "PlusCal", "PlusCal ", "PlusCal options", "PlusCal_", "PlusCalx", "xPlusCal", "PlusCa", "PlusCal(", "PlusCal:", "PlusCal\t", "(*", "*)", "\\*", "a", "é", "Plus", "Cal", "--algorithm", "\"", "", "\u00a0", "PlusCalé", "PlusCal1", "\r"};
+    for (int i = 0; i < Integer.parseInt(a[1]); i++) { List<String> t = new ArrayList<>(); for (int n = r.nextInt(5); n > 0; n--) { StringBuilder b = new StringBuilder(); for (int k = r.nextInt(7); k > 0; k--) b.append(parts[r.nextInt(parts.length)]); t.add(b.toString()); } check(t, r); }
+    int files = 0; for (int i = 2; i < a.length; i++) { files++; check(Files.readAllLines(Paths.get(a[i])), r); }
+    System.out.println(bad + " different; found " + found + ", not found " + none + ", lines with tabs " + tabs + ", files " + files); System.exit(bad == 0 ? 0 : 1);
   }
 }

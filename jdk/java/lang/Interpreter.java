@@ -265,19 +265,19 @@ final class Interpreter {
   static void get(Fld v, Object o, Object[] r, long[] p, int to) {
     if (o == null) {
       UserClass.start(v.owner);
-      if (v.user != null) { if (v.kind == 'L') r[to] = v.user.values[v.at]; else p[to] = v.user.prims[v.at]; return; }
+      if (v.user != null) { boolean vol = v.isVolatile(); if (v.kind == 'L') r[to] = vol ? Raw.getObjectV(v.user.values, 3 + v.at) : v.user.values[v.at]; else p[to] = vol ? Raw.getLongV(v.user.prims, 2 + 2 * v.at) : v.user.prims[v.at]; return; }
       if (v.at < 0) { Object x = Reflection.invokeDirect(v.number, null, null); if (v.kind == 'L') r[to] = x; else p[to] = bits(v.kind, x); return; }
     }
-    if (v.kind == 'L') r[to] = Raw.getObject(o, v.at);
+    if (v.kind == 'L') r[to] = v.isVolatile() ? Raw.getObjectV(o, v.at) : Raw.getObject(o, v.at);
     else if (v.kind == 'J' || v.kind == 'D') p[to] = v.isVolatile() ? Raw.getLongV(o, v.at) : Raw.getLong(o, v.at);
-    else p[to] = Raw.getInt(o, v.at);
+    else p[to] = v.isVolatile() ? Raw.getIntV(o, v.at) : Raw.getInt(o, v.at);
   }
   static void put(Fld v, Object o, Object[] r, long[] p, int from) {
     boolean vol = v.isVolatile(), wide = v.kind == 'J' || v.kind == 'D';
     long x = v.kind == 'L' || wide ? p[from] : cut(v.kind, (int) p[from]);
     if (o == null) {
       UserClass.start(v.owner);
-      if (v.user != null) { if (v.kind == 'L') v.user.values[v.at] = r[from]; else v.user.prims[v.at] = x; return; }
+      if (v.user != null) { if (v.kind == 'L') { if (vol) Raw.putObjectV(v.user.values, 3 + v.at, r[from]); else v.user.values[v.at] = r[from]; } else if (vol) Raw.putLongV(v.user.prims, 2 + 2 * v.at, x); else v.user.prims[v.at] = x; return; }
     }
     if (v.kind == 'L') { if (vol) Raw.putObjectV(o, v.at, r[from]); else Raw.putObject(o, v.at, r[from]); }
     else if (wide) { if (vol) Raw.putLongV(o, v.at, x); else Raw.putLong(o, v.at, x); }

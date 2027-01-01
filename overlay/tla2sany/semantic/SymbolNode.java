@@ -74,6 +74,8 @@ public abstract class SymbolNode extends LevelNode {
   public volatile int[] first, names;
   /** sTLA+: the set with this symbol alone, which each use of its name has. */
   private Params alone; final Params alone() { if (alone == null) alone = Params.of(this); return alone; }
+  /** sTLA+: for a parameter of a definition: how many parameters are around it, those of the definitions that it stands in included. -1 for all other names. */
+  int bit = -1;
   /** sTLA+: what each use of this definition brings in. */
   private Shut params, all; private SetOfLevelConstraints cons, consShut;
   final Params params(final HashSet<SymbolNode> s) { if (s.isEmpty()) return Params.NONE; if (params == null) params = new Shut(); return params.of(s); }

@@ -15,7 +15,7 @@ public class BufferedReader extends Reader {
   private boolean fill() throws IOException {
     int to = 0;
     if (mark >= 0) {
-      if (at - mark >= limit) { mark = -1; limit = 0; }
+      if (at - mark >= limit) { mark = -2; limit = 0; }
       else { to = at - mark; if (limit <= c.length) System.arraycopy(c, mark, c, 0, to); else { char[] d = new char[Math.min(Math.max(c.length * 2, 16), limit)]; System.arraycopy(c, mark, d, 0, to); c = d; } mark = 0; at = n = to; }
     }
     int k;
@@ -42,8 +42,13 @@ public class BufferedReader extends Reader {
       if (len == 0) return 0;
       int t = 0;
       while (t < len) {
-        if (at >= n) { if (t > 0 && !in.ready()) break; if (!fill()) return t == 0 ? -1 : t; }
-        if (skipLF) { skipLF = false; if (c[at] == '\n') { at++; continue; } }
+        if (at >= n) {
+          if (t > 0 && !in.ready()) break;
+          // As its description says: if nobody wants to come back, so many letters go straight to the caller.
+          if (len - t >= c.length && mark < 0 && !skipLF) { int k = in.read(cbuf, off + t, len - t); if (k <= 0) return t == 0 ? k : t; t += k; continue; }
+          if (!fill()) return t == 0 ? -1 : t;
+        }
+        if (skipLF) { skipLF = false; if (c[at] == '\n') { at++; if (at >= n && !fill()) return t == 0 ? -1 : t; } }
         int k = Math.min(len - t, n - at);
         System.arraycopy(c, at, cbuf, off + t, k);
         at += k;
@@ -52,9 +57,12 @@ public class BufferedReader extends Reader {
       return t;
     }
   }
-  public String readLine() throws IOException {
+  public String readLine() throws IOException { return line(false); }
+  /** `cr`: the letter before was a `\r`, and a `\n` that comes now belongs to it. */
+  String line(boolean cr) throws IOException {
     synchronized (lock) {
       open();
+      if (cr) skipLF = true;
       StringBuilder b = null;
       while (true) {
         if (at >= n && !fill()) return b != null && b.length() > 0 ? b.toString() : null;
@@ -75,6 +83,15 @@ public class BufferedReader extends Reader {
       }
     }
   }
+  public long skip(long count) throws IOException {
+    if (count < 0) throw new IllegalArgumentException("skip value is negative");
+    synchronized (lock) {
+      open();
+      long left = count;
+      while (left > 0) { if (at >= n && !fill()) break; if (skipLF) { skipLF = false; if (c[at] == '\n') at++; } int k = (int) Math.min(left, n - at); at += k; left -= k; }
+      return count - left;
+    }
+  }
   public boolean ready() throws IOException {
     synchronized (lock) {
       open();
@@ -84,7 +101,7 @@ public class BufferedReader extends Reader {
   }
   public boolean markSupported() { return true; }
   public void mark(int k) throws IOException { if (k < 0) throw new IllegalArgumentException("Read-ahead limit < 0"); synchronized (lock) { open(); limit = k; mark = at; markedSkipLF = skipLF; } }
-  public void reset() throws IOException { synchronized (lock) { open(); if (mark < 0) throw new IOException("Stream not marked"); at = mark; skipLF = markedSkipLF; } }
+  public void reset() throws IOException { synchronized (lock) { open(); if (mark < 0) throw new IOException(mark == -2 ? "Mark invalid" : "Stream not marked"); at = mark; skipLF = markedSkipLF; } }
   public void close() throws IOException { synchronized (lock) { if (in == null) return; try { in.close(); } finally { in = null; } } }
   public Stream<String> lines() {
     return Stream.over(new java.util.Iterator<String>() {

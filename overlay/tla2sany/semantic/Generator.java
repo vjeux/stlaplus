@@ -2474,6 +2474,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 	 * It creates an OpDef node and puts it * in ModuleNode cm's set of definitions.
 	 * *
 	 ************************************************************************/
+	private int around; // sTLA+: how many parameters of definitions are around this place
 	final OpDefNode processOperator(TreeNode treeNode, Vector<SemanticNode> defs, ModuleNode cm) throws AbortException {
 		TreeNode syntaxTreeNode = treeNode;
 		UniqueString name = null;
@@ -2639,8 +2640,10 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		/*********************************************************************
 		 * Start fresh processing of labels. *
 		 *********************************************************************/
+		if (params != null) for (final FormalParamNode p : params) p.bit = around++; // sTLA+
 		// Generate expression that is the body of the operator
 		ExprNode exp = generateExpression(children[2], cm);
+		if (params != null) around -= params.length; // sTLA+
 
 		// Restore old context, popping off the context containing the parameters
 		symbolTable.popContext();
@@ -4611,7 +4614,8 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		/*******************************************************************
 		 * Push formal parameters on Last(LS).paramSeq for processing the * body
 		 *******************************************************************/
-		ExprNode body = generateExpression(children[children.length - 1], cm);
+		for (final FormalParamNode p : params) p.bit = around++; // sTLA+
+		ExprNode body = generateExpression(children[children.length - 1], cm); around -= params.length; // sTLA+
 		/*********************************************************************
 		 * Generate the lambda expression's body. *
 		 *********************************************************************/
@@ -7257,6 +7261,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		oModNode.recursiveDecls.addElement(odn);
 
 		odn.letInLevel = curLevel;
+		odn.around = around; // sTLA+
 		odn.inRecursive = true;
 		odn.inRecursiveSection = true;
 		odn.recursiveSection = recursiveSectionCount;
@@ -7364,6 +7369,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 		 * to cm.opDefsInRecursiveSection * if necessary. *
 		 ***********************************************************************/
 		odn.letInLevel = curLevel;
+		odn.around = around; // sTLA+
 		if (unresolvedSum > 0) {
 			odn.recursiveSection = recursiveSectionCount;
 			odn.inRecursiveSection = (unresolvedCnt[curLevel] > 0);

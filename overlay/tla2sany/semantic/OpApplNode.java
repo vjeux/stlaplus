@@ -86,25 +86,26 @@ public class OpApplNode extends ExprNode implements ExploreNode {
   /** sTLA+: makes the parts of a piece of plain data, with the numbers, levels and values that they would have if they had always been there. Another thread can ask for them at any time without a lock. It either sees none and comes here, or all that is in them: the program puts such an array into its field with a compare-and-swap, after everything else (`replace` in `runtime/natives.blood`), and nobody gets to the parts but through it. */
   private ExprOrOpArgNode[] parts() {
     synchronized (this) {
-      if (this.operands != null) return this.operands; final Maker m = new Maker(this.myUID - ((Plain) this.stn).nodes + 1, this.piece - 2, ((Plain) this.stn).symbols); final ExprNode[] l = m.below(this.stn);
-      if (this.levelChecked > 0) for (final ExprNode x : l) x.levelCheck(this.levelChecked, null); return this.operands = l;
+      if (this.operands != null) return this.operands; final Maker m = new Maker(this.myUID - ((Plain) this.stn).nodes + 1, this.piece - 2, ((Plain) this.stn).symbols, Math.max(this.levelChecked, this.quick != 0 ? 1 : 0)); return this.operands = m.below(this.stn);
     }
   }
   private static final class Maker implements tla2sany.st.SyntaxTreeConstants {
-    private int next; private final int tool; private final Context symbols; Maker(final int first, final int tool, final Context c) { this.next = first; this.tool = tool; this.symbols = c; }
+    private int next; private final int tool, checked; private final Context symbols; Maker(final int first, final int tool, final Context c, final int checked) { this.next = first; this.tool = tool; this.symbols = c; this.checked = checked; }
+    /** All that level checking would find out about a part is what each node has from the beginning: the level 0, and nothing in its sets. So it counts as checked, also by SANY's own check if that hasn't come here yet: another thread can be on the way with it. */
+    private <T extends LevelNode> T made(final T x) { x.levelChecked = this.checked; return x; }
     ExprNode[] below(final TreeNode n) {
       final TreeNode[] h = n.heirs(); final ExprNode[] l = new ExprNode[(h.length - 1) / 2]; final boolean record = n.isKind(N_RcdConstructor);
       for (int i = 0; i < l.length; i++) {
-        final TreeNode x = h[2 * i + 1]; if (!record) { l[i] = this.part(x); continue; } final TreeNode[] f = x.heirs(); final StringNode name = this.string(f[0], f[0].getUS()); final ExprNode v = this.part(f[2]); l[i] = new OpApplNode(symbol(OP_pair), new ExprNode[] {name, v}, x, this.next++);
+        final TreeNode x = h[2 * i + 1]; if (!record) { l[i] = this.part(x); continue; } final TreeNode[] f = x.heirs(); final StringNode name = this.string(f[0], f[0].getUS()); final ExprNode v = this.part(f[2]); l[i] = this.made(new OpApplNode(symbol(OP_pair), new ExprNode[] {name, v}, x, this.next++));
       } return l;
     }
-    private StringNode string(final TreeNode n, final UniqueString s) { final StringNode x = new StringNode(n, s, this.next++); if (this.tool >= 0) x.setToolObject(this.tool, new tlc2.value.impl.StringValue(s)); return x; }
+    private StringNode string(final TreeNode n, final UniqueString s) { final StringNode x = this.made(new StringNode(n, s, this.next++)); if (this.tool >= 0) x.setToolObject(this.tool, new tlc2.value.impl.StringValue(s)); return x; }
     private ExprNode part(final TreeNode n) {
       switch (n.getKind()) {
-        case N_Number: { final NumeralNode x = new NumeralNode(n.heirs()[0].getImage(), n, this.next++); if (this.tool >= 0) x.setToolObject(this.tool, tlc2.value.impl.IntValue.gen(x.val())); return x; }
+        case N_Number: { final NumeralNode x = this.made(new NumeralNode(n.heirs()[0].getImage(), n, this.next++)); if (this.tool >= 0) x.setToolObject(this.tool, tlc2.value.impl.IntValue.gen(x.val())); return x; }
         case N_String: { final String s = n.getUS().toString(); return this.string(n, UniqueString.uniqueStringOf(s.substring(1, s.length() - 1))); }
-        case N_GeneralId: return new OpApplNode(symbol(n.heirs()[1].getUS()), new ExprOrOpArgNode[0], n, this.next++);
-        default: { final ExprNode[] l = this.below(n); return new OpApplNode(symbol(n.isKind(N_Tuple) ? OP_tup : n.isKind(N_SetEnumerate) ? OP_se : OP_rc), l, n, this.next++); }
+        case N_GeneralId: return this.made(new OpApplNode(symbol(n.heirs()[1].getUS()), new ExprOrOpArgNode[0], n, this.next++));
+        default: { final ExprNode[] l = this.below(n); return this.made(new OpApplNode(symbol(n.isKind(N_Tuple) ? OP_tup : n.isKind(N_SetEnumerate) ? OP_se : OP_rc), l, n, this.next++)); }
       }
     }
     private SymbolNode symbol(final UniqueString s) { return this.symbols.getSymbol(s); }
@@ -506,7 +507,8 @@ public class OpApplNode extends ExprNode implements ExploreNode {
   /** sTLA+: whether nothing in it binds a symbol, or hands an operator on. That is so for nearly all of them. */
   private boolean few(final AnyDefNode opDef) {
     if (this.ranges.length > 0 || this.unboundedBoundSymbols != null || this.boundedBoundSymbols != null || !this.argLevelConstraints.isEmpty() || !opDef.getArgLevelParams().isEmpty() || !opDef.getArgLevelConstraints().isEmpty()) return false;
-    for (ExprOrOpArgNode opd : this.operands) if (opd != null && (opd instanceof OpArgNode || !opd.getArgLevelConstraints().isEmpty() || !opd.getArgLevelParams().isEmpty())) return false;
+    // After an error an operand can be missing. TLC's own way fails there in the middle if the operator isn't Leibniz in it, with some parameters in the sets already, and so do we.
+    for (int i = 0; i < this.operands.length; i++) { final ExprOrOpArgNode opd = this.operands[i]; if (opd == null ? !opDef.getIsLeibnizArg()[opDef.getArity() == -1 ? 0 : i] : opd instanceof OpArgNode || !opd.getArgLevelConstraints().isEmpty() || !opd.getArgLevelParams().isEmpty()) return false; }
     return true;
   }
   /** sTLA+: the last round in which nothing has changed: all that this node knows about its levels is as after the round before. */
@@ -1431,6 +1433,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
 
     @Override
 	public String toString(final IValue aValue) {
+		this.whole(); // sTLA+
 		if (aValue instanceof ITupleValue && allParams.size() == ((ITupleValue) aValue).size()) {
 			final StringBuffer result = new StringBuffer();
 			

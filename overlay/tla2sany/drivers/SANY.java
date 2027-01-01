@@ -406,6 +406,7 @@ public class SANY {
                                               SanyOutput out,
                                               SanySettings settings)
   throws SemanticException {
+    tla2sany.semantic.LevelNode.settle(); // sTLA+: another specification begins
     String      moduleStringName;
     TreeNode    syntaxTreeRoot;
     ExternalModuleTable externalModuleTable = spec.getExternalModuleTable();
@@ -723,7 +724,7 @@ public class SANY {
     // array) (re)initialize the entire system and process that file
     // as the root of a new specification.
     for ( ; i < args.length; i++) {
-      stla.Memory.forget(); // sTLA+: the specification before this one is not needed any more
+      stla.Memory.forget(); tla2sany.semantic.LevelNode.end(); // sTLA+: the specification before this one is not needed any more
       // continue the loop where the last one left off
       // Print documentation line on System.out
       out.log(LogLevel.INFO, "\n****** SANY2 %s\n", version);

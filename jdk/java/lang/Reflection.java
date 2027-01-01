@@ -147,7 +147,7 @@ public final class Reflection {
   /** Goes through the lines of `describe` and their words, which have one blank between them. So whoever wants one field of a class does not need the words of all its methods. */
   private static final class Lines {
     private final String s; private int at, end, next;
-    Lines(Class<?> c) { if (c.isArray() || c.isPrimitive() || c.user != null) { s = ""; return; } String t = c.members; if (t == null) c.members = t = describe(c.id()); s = t; }
+    Lines(Class<?> c) { if (c.isArray() || c.isPrimitive() || c.user != null) { s = ""; return; } String t = c.members; if (t == null) watch(c); if (t == null) c.members = t = describe(c.id()); s = t; }
     /** The next line of this kind, and its first word behind that. False if there is none. */
     boolean next(char kind) {
       while (next < s.length()) { at = next + 2; end = s.indexOf('\n', next); char c = s.charAt(next); next = end + 1; if (c == kind) return true; }
@@ -166,9 +166,17 @@ public final class Reflection {
       Class<?>[] r = new Class<?>[n]; for (int i = 0; i < n; i++) { int k = at; while (k < z && s.charAt(k) != ',') k++; r[i] = known(s.substring(at, k)); at = k + 1; } return r;
     }
   }
+  /** Somebody asks for the members of a class: only a class of the user's does that, in bytecode or by reflection. SANY has found out only a part of what stands in the fields of its nodes, see `tla2sany.semantic.LevelNode.watched`. */
+  private static void watch(Class<?> c) { if (!watched && c.getName().startsWith("tla2sany.semantic.")) watch(); }
+  /** Whoever else asks waits until that is done. `asks`: this method itself looks for a member of such a class. */
+  private static synchronized void watch() {
+    if (asks) return; asks = true;
+    try { Class.forName("tla2sany.semantic.LevelNode", true, ClassLoader.getSystemClassLoader()).getMethod("watched").invoke(null); } catch (ReflectiveOperationException e) { throw new LinkageError("tla2sany.semantic.LevelNode"); } watched = true;
+  }
+  private static volatile boolean watched; private static boolean asks;
   /** All words of each line of this kind; for an empty text all lines. */
   static List<String[]> members(Class<?> c, String kind) {
-    List<String[]> l = new ArrayList<>(); if (c.isArray() || c.isPrimitive() || c.user != null) return l;
+    List<String[]> l = new ArrayList<>(); if (c.isArray() || c.isPrimitive() || c.user != null) return l; watch(c);
     // A class without members has one line, which is empty.
     for (String s : describe(c.id()).split("\n")) if (s.startsWith(kind)) l.add(s.split(" ")); return l;
   }

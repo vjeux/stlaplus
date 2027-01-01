@@ -776,6 +776,7 @@ final void addAssumption(TreeNode stn, ExprNode ass, SymbolTable st,
 
   @Override
   public final boolean levelCheck(int itr, Errors errors) {
+    Quick.settle(); // sTLA+
 
     if (levelChecked >= itr) return this.levelCorrect;
     levelChecked = itr ;
@@ -1040,6 +1041,7 @@ final void addAssumption(TreeNode stn, ExprNode ass, SymbolTable st,
 //      this.argLevelConstraints.putAll(assumps[i].getArgLevelConstraints());
 //      this.argLevelParams.addAll(assumps[i].getArgLevelParams());
 //    }
+    Quick.done(this); // sTLA+
     return this.levelCorrect;
   }
 

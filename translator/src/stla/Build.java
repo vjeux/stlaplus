@@ -487,6 +487,7 @@ void images() {
       if (c.clinit != null) c.initFlag = at++;
       for (Fld v : c.fields) {
         if (!v.isStatic || v.constant != null || isAssertFlag(v)) continue;
+        if (v.vol && Model.wide(v.ty)) at += at & 1; // one access reads it there: see `VM.getJv`
         v.off = at;
         at += Model.wide(v.ty) ? 2 : 1;
       }

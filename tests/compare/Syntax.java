@@ -12,6 +12,7 @@ import java.util.concurrent.*;
  * <pre>
  * java Syntax.java --java JAVA --jar tla2tools.jar --port stla --out DIR [--jobs N] ROUNDS SEED COUNT
  * java Syntax.java ... --show N ROUNDS SEED COUNT     prints everything about module N of the first round
+ * java Syntax.java --out DIR ROUNDS SEED COUNT        only writes the modules, for `Levels.java` and `Semantic.java`
  * </pre>
  *
  * The class Worker below runs on both sides, one process for COUNT modules. Exceptions that come often lose their text in compiled Java
@@ -422,9 +423,11 @@ public final class Syntax {
     int rounds = Integer.parseInt(a[i++]), seed = Integer.parseInt(a[i++]), count = Integer.parseInt(a[i++]);
     Files.createDirectories(out.resolve("classes"));
     Path src = out.resolve("Worker.java");
-    Files.writeString(src, WORKER);
-    Process c = new ProcessBuilder(java.replaceAll("java$", "javac"), "-nowarn", "-source", "11", "-target", "11", "-cp", jar, "-d", out.resolve("classes").toString(), src.toString()).inheritIO().start();
-    if (c.waitFor() != 0) return;
+    if (java != null) {
+      Files.writeString(src, WORKER);
+      Process c = new ProcessBuilder(java.replaceAll("java$", "javac"), "-nowarn", "-source", "11", "-target", "11", "-cp", jar, "-d", out.resolve("classes").toString(), src.toString()).inheritIO().start();
+      if (c.waitFor() != 0) return;
+    }
     ExecutorService x = Executors.newFixedThreadPool(jobs);
     List<Future<int[]>> all = new ArrayList<>();
     for (int k = 0; k < rounds; k++) {
@@ -434,6 +437,7 @@ public final class Syntax {
         Files.createDirectories(d);
         Files.writeString(d.resolve("Lib.tla"), LIB);
         for (int m = 0; m < count; m++) Files.write(d.resolve("M" + m + ".tla"), text(n * 1000003L + m, "M" + m).getBytes(StandardCharsets.UTF_8));
+        if (java == null) return new int[4];
         String cp = jar + ":" + out.resolve("classes");
         Map<Integer, String> j = run(new ArrayList<>(List.of(java, "-XX:+UseSerialGC", "-XX:-OmitStackTraceInFastThrow", "-Xmx1g", "-Xss64m", "-cp", cp, "Worker", d.toString(), show >= 0 ? "" + show : "", "" + count))), p = run(new ArrayList<>(List.of(port, "-Xmx1g", "-Xss64m", "-cp", cp, "Worker", d.toString(), show >= 0 ? "" + show : "", "" + count)));
         if (show >= 0) { Files.writeString(out.resolve("java.txt"), j.getOrDefault(show, "nothing").replace("\\n", "\n")); Files.writeString(out.resolve("port.txt"), p.getOrDefault(show, "nothing").replace("\\n", "\n")); return new int[4]; }
@@ -452,7 +456,7 @@ public final class Syntax {
     int[] sum = new int[4];
     for (int k = 0; k < rounds; k++) { int[] r; try { r = all.get(k).get(); } catch (ExecutionException e) { System.out.println("FAILED s" + (seed + k) + ": " + e.getCause()); e.getCause().printStackTrace(); continue; } for (int q = 0; q < 4; q++) sum[q] += r[q]; if (r[1] > 0) System.out.println("DIFFERENT s" + (seed + k) + ": " + r[1]); }
     x.shutdown();
-    System.out.println(sum[0] + " modules the same, " + sum[1] + " different, " + sum[2] + " without an answer from Java; " + sum[3] + " are correct");
+    if (java == null) System.out.println(rounds * count + " modules in " + out); else System.out.println(sum[0] + " modules the same, " + sum[1] + " different, " + sum[2] + " without an answer from Java; " + sum[3] + " are correct");
   }
 
   /** What the worker says about each module. If it dies, another one goes on behind the module that did it. */

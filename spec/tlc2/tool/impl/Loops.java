@@ -93,10 +93,14 @@ final class Loops implements ToolGlobals {
 
   // ---------------------------------------------------------------- loops with one name
 
+  /** For `Answers`: works such a loop out. */
+  static Value work(final Tool t, final Reads r, final Context c, final Moment m) { final byte k = r.kind; final Expr e = r.loop; return k == Forms.FUNCTION ? function0(t, e, c, m) : k == Forms.CHOOSE ? choose0(t, e, c, m) : each0(t, e, c, m); }
+
   /**
    * \E x \in S : p, \A x \in S : p, {e : x \in S} and {x \in S : p}. TLC takes the next member before it works out the body for this one, but not in a filter. It stops at a null: an operator of the user's can give {null}, and then `Foreign.any` is set, also in the middle of this. The members of an interval, and those of DOMAIN of a sequence, are numbers one after the other, and nobody needs a list of them.
    */
-  @Apart static Value each(final Tool t, final Expr e, final Context c, final Moment m) {
+  @Jump static Value each(final Tool t, final Expr e, final Context c, final Moment m) { final Known r = e.known; return r != null ? Answers.of(t, (Reads) r, c, m) : each0(t, e, c, m); }
+  @Apart private static Value each0(final Tool t, final Expr e, final Context c, final Moment m) {
     t.tick(); final int op = e.place; final Expr bound = e.one, body = e.two; final SymbolNode x = (SymbolNode) e.held; Value boundSet;
     if (e.sort == PLACES) {
       t.tick(); final Value f = t.go(e.three, c, m); if (f instanceof TupleValue && ((TupleValue) f).elems.length <= TLCGlobals.setBound) return numbers(t, e, op, x, body, 1, ((TupleValue) f).elems.length, c, m); boundSet = domain((OpApplNode) bound.node, f, c);
@@ -115,7 +119,8 @@ final class Loops implements ToolGlobals {
    * [x \in S |-> e], where S is a set that TLC lists at once: the values one after the other, in the order that `FcnLambdaValue.toFcnRcd` has them, with the same names. TLC makes a function that keeps the expression first, and lists that; nobody else sees it, but if somebody has to hear of each one that is listed (`Hush`), or if only the
    * expression is wanted, TLC does it.
    */
-  @Apart static Value function(final Tool t, final Expr e, final Context c, final Moment m) {
+  @Jump static Value function(final Tool t, final Expr e, final Context c, final Moment m) { final Known r = e.known; return r != null && !EvalControl.isKeepLazy(m.control) ? Answers.of(t, (Reads) r, c, m) : function0(t, e, c, m); }
+  @Apart private static Value function0(final Tool t, final Expr e, final Context c, final Moment m) {
     t.tick(); final Value s = t.go(e.one, c, m); final SymbolNode x = (SymbolNode) e.held; final Expr body = e.two;
     if (!(s instanceof Reducible) || !(s instanceof Enumerable) || EvalControl.isKeepLazy(m.control) || stla.spec.Hush.hears()) {
       final OpApplNode a = (OpApplNode) e.node; final tlc2.value.impl.FcnLambdaValue f = new FcnLambdaValue(new FcnParams(a.getBdedQuantSymbolLists(), a.isBdedQuantATuple(), new Value[] {s}), a.getArgs()[0], t, c, m.s0, m.s1, m.control, m.cm); return s instanceof Reducible && !EvalControl.isKeepLazy(m.control) ? (Value) f.toFcnRcd() : f;
@@ -127,7 +132,8 @@ final class Loops implements ToolGlobals {
     final FcnRcdValue r = new FcnRcdValue(d, l, false, m.cm); r.normalize(); return r;
   }
   /** CHOOSE x \in S : p. TLC sorts S and takes the first member for which p holds. It asks for the next one only when p was FALSE. */
-  @Apart static Value choose(final Tool t, final Expr e, final Context c, final Moment m) {
+  @Jump static Value choose(final Tool t, final Expr e, final Context c, final Moment m) { final Known r = e.known; return r != null ? Answers.of(t, (Reads) r, c, m) : choose0(t, e, c, m); }
+  @Apart private static Value choose0(final Tool t, final Expr e, final Context c, final Moment m) {
     t.tick(); final Value inVal = t.go(e.one, c, m); final Expr body = e.two; final SymbolNode x = (SymbolNode) e.held;
     if (!(inVal instanceof Enumerable)) Assert.fail("Attempted to compute the value of an expression of\n" + "form CHOOSE x \\in S: P, but S was not enumerable.\n" + e, e.node, c);
     inVal.normalize();

@@ -320,7 +320,7 @@ public final class Arrays {
     if (from > to) throw new ArrayIndexOutOfBoundsException("origin(" + from + ") > fence(" + to + ")");
     if (from < 0) throw new ArrayIndexOutOfBoundsException(from);
     if (to > array.length) throw new ArrayIndexOutOfBoundsException(to);
-    return Stream.over(new Iterator<T>() { int i = from; public boolean hasNext() { return i < to; } public T next() { if (i >= to) throw new NoSuchElementException(); return array[i++]; } });
+    return Stream.over(new Iterator<T>() { int i = from; public boolean hasNext() { return i < to; } public T next() { if (i >= to) throw new NoSuchElementException(); return array[i++]; } }, () -> to - from);
   }
   public static IntStream stream(int[] array) { return IntStream.of(array); }
   public static LongStream stream(long[] array) { return LongStream.of(array); }

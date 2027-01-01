@@ -149,6 +149,63 @@ public class Validator {
 		return validate(lines);
 	}
 	
+	/** sTLA+: the same as {@link trans#removeTabs(List)}, which puts each line together from strings with one character. The list begins with room for 10 and grows as in there: in a broken algorithm, PlusCal asks for the line -1, and then the text of the exception has the number of places. */
+	static Vector<String> removeTabs(final List<String> lines) {
+		final Vector<String> result = new Vector<>();
+		for (final String line : lines) {
+			if (line.indexOf('\t') < 0) {
+				result.add(line.concat(" "));
+				continue;
+			}
+			final StringBuilder b = new StringBuilder(line.length() + 64);
+			for (int i = 0; i < line.length(); i++) {
+				if (line.charAt(i) != '\t') {
+					b.append(line.charAt(i));
+				} else {
+					do {
+						b.append(' ');
+					} while (b.length() % 8 != 0);
+				}
+			}
+			result.add(b.append(' ').toString());
+		}
+		return result;
+	}
+
+	/**
+	 * sTLA+: the same as {@link ParseAlgorithm#FindToken} for "PlusCal", which makes a string of the rest of the line at each word. Words have spaces between them, and the one that counts has no letter and no "_" behind it.
+	 * The place afterwards is the next space behind it, or the end of the text if there is no such word.
+	 */
+	static void findPlusCal(final Vector<String> lines, final IntPair place) throws ParseAlgorithmException {
+		final String word = "PlusCal";
+		while (place.one < lines.size()) {
+			final String line = lines.elementAt(place.one);
+			final int n = line.length();
+			int at = place.two;
+			while (true) {
+				while (at < n && line.charAt(at) == ' ') {
+					at++;
+				}
+				if (at >= n) {
+					break;
+				}
+				int end = line.indexOf(' ', at);
+				if (end < 0) {
+					end = n;
+				}
+				final int behind = at + word.length();
+				if (line.startsWith(word, at) && (behind >= n || !Character.isLetter(line.charAt(behind)) && line.charAt(behind) != '_')) {
+					place.two = Math.max(behind, end);
+					return;
+				}
+				at = end;
+			}
+			place.one++;
+			place.two = 0;
+		}
+		throw new ParseAlgorithmException("");
+	}
+
 	/**
 	 * There is some redundancy between this and {@link trans#performTranslation(List)} - it would be nice to make a
 	 * 	common method, extended by each.
@@ -157,7 +214,7 @@ public class Validator {
 	 * @return the result of the validation, as enumerated by the inner enum of this class.
 	 */
 	private static Set<ValidationResult>  validate(final List<String> specificationText) {
-        final Vector<String> deTabbedSpecification = trans.removeTabs(specificationText);
+        final Vector<String> deTabbedSpecification = removeTabs(specificationText);
 		
         final IntPair searchLoc = new IntPair(0, 0);
         boolean notDone = true;
@@ -172,7 +229,7 @@ public class Validator {
 				 * 		the character-by-character marching done in the ParseAlgorithm code versus using a
 				 * 		regex matcher to split apart lines.
 				 */
-                ParseAlgorithm.FindToken("PlusCal", deTabbedSpecification, searchLoc, "");
+                findPlusCal(deTabbedSpecification, searchLoc);
                 final String line = ParseAlgorithm.GotoNextNonSpace(deTabbedSpecification, searchLoc);
                 final String restOfLine = line.substring(searchLoc.two);
 				if (restOfLine.startsWith("options")) {

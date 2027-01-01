@@ -7,7 +7,7 @@ namespace stla
 pub const BufferedReader.null: BufferedReader = BufferedReader { r: 0 }
 @inline(always) pub fn BufferedReader.nn(this: BufferedReader, site: u64) -> BufferedReader fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
 @inline(always) pub fn BufferedReader.keep(this: BufferedReader, sf: u32, k: u64, vm: VM) -> BufferedReader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn BufferedReader.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_BufferedReader || (k >= CLASS_COUNT && vm.isUser(k, C_BufferedReader)) }
+@inline(always) pub fn BufferedReader.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_BufferedReader && k <= 287) || (k >= CLASS_COUNT && vm.isUser(k, C_BufferedReader)) }
 @inline(always) pub fn BufferedReader.cast(o: u32, vm: VM) -> BufferedReader fails { Ex } { if o != 0 && !BufferedReader.is(o, vm) { fail badCast(o, C_BufferedReader, vm) }; BufferedReader { r: o } }
 @inline(always) pub fn BufferedReader.in__(this: BufferedReader, vm: VM) -> Reader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Reader { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
 /// For an object that was just made: nothing was collected since then.
@@ -80,7 +80,7 @@ pub fn BufferedReader.fill(this: BufferedReader, vm: VM, mut th: Th) -> bool nee
     let to: i32 = 0
     if this.mark_(vm) >= 0 {
         if (this.at_(vm) - this.mark_(vm)) >= this.limit_(vm) {
-            this.mark_set(-1, vm)
+            this.mark_set(-2, vm)
             this.limit_set(0, vm)
         } else {
             to = this.at_(vm) - this.mark_(vm)
@@ -177,18 +177,35 @@ pub fn BufferedReader.read_chars_int_int(this: BufferedReader, cbuf: CharArr, of
                     if (t > 0) && !Reader.ready_v(this.in__(vm).keep(sf, 1, vm).nn(0x7650978)?, vm, mut th)? {
                         break
                     }
+                    // As its description says: if nobody wants to come back, so many letters go straight to the caller.
+                    if (((len - t) >= this.c_(vm).len(0x4c8d9d6, vm)?) && (this.mark_(vm) < 0)) && !this.skipLF_(vm) {
+                        let k: i32 = Reader.read_chars_int_int_v(this.in__(vm).keep(sf, 1, vm).nn(0x362ae80)?, cbuf, off + t, len - t, vm, mut th)?
+                        if k <= 0 {
+                            let rr3: i32 = if t == 0 { k } else { t }
+                            ff2 = true
+                            mm1.exit(vm, mut th)
+                            return leave(rr3, sf, mut th)
+                        }
+                        t = t + k
+                        continue
+                    }
                     if !BufferedReader.fill(this, vm, mut th)? {
-                        let rr3: i32 = if t == 0 { -1 } else { t }
+                        let rr4: i32 = if t == 0 { -1 } else { t }
                         ff2 = true
                         mm1.exit(vm, mut th)
-                        return leave(rr3, sf, mut th)
+                        return leave(rr4, sf, mut th)
                     }
                 }
                 if this.skipLF_(vm) {
                     this.skipLF_set(false, vm)
                     if this.c_(vm).at(this.at_(vm), 0x89d142f, vm)? == '\n' {
                         this.at_set(this.at_(vm) + 1, vm)
-                        continue
+                        if (this.at_(vm) >= this.n_(vm)) && !BufferedReader.fill(this, vm, mut th)? {
+                            let rr5: i32 = if t == 0 { -1 } else { t }
+                            ff2 = true
+                            mm1.exit(vm, mut th)
+                            return leave(rr5, sf, mut th)
+                        }
                     }
                 }
                 let k: i32 = Math.min_int_int(len - t, this.n_(vm) - this.at_(vm))
@@ -196,24 +213,29 @@ pub fn BufferedReader.read_chars_int_int(this: BufferedReader, cbuf: CharArr, of
                 this.at_set(this.at_(vm) + k, vm)
                 t = t + k
             }
-            let rr4: i32 = t
+            let rr6: i32 = t
             ff2 = true
             mm1.exit(vm, mut th)
-            return leave(rr4, sf, mut th)
+            return leave(rr6, sf, mut th)
         }
-    } catch { ee5 => {
-        if ff2 { fail ee5 }
+    } catch { ee7 => {
+        if ff2 { fail ee7 }
         th.sp = sf + 1
         th.more(sf, 1, 2, vm)
-        vm.st(sf + 1, ee5.ref())
+        vm.st(sf + 1, ee7.ref())
         mm1.exit(vm, mut th)
-        fail ee5
+        fail ee7
     } }
     return 0
 }
 
+@inline(always) pub fn BufferedReader.readLine(this: BufferedReader, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    return BufferedReader.line(this, false, vm, mut th)?
+}
+
+/// `cr`: the letter before was a `\r`, and a `\n` that comes now belongs to it.
 @overflow(wrap)
-pub fn BufferedReader.readLine(this: BufferedReader, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+pub fn BufferedReader.line(this: BufferedReader, cr: bool, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     let sf = th.enter(1, 4, vm)?
     let mm1: Object = Reader { r: this.r }.lock_(vm).nn(0x67799b9)?.keep(sf, 0, vm)
     mm1.enter(vm, mut th)?
@@ -221,6 +243,9 @@ pub fn BufferedReader.readLine(this: BufferedReader, vm: VM, mut th: Th) -> Str 
     try {
         {
             BufferedReader.open(this, vm, mut th)?
+            if cr {
+                this.skipLF_set(true, vm)
+            }
             let b: StringBuilder = StringBuilder.null
             th.more(sf, 1, 4, vm)
             loop {
@@ -272,6 +297,58 @@ pub fn BufferedReader.readLine(this: BufferedReader, vm: VM, mut th: Th) -> Str 
         fail ee5
     } }
     return Str.null
+}
+
+@overflow(wrap)
+pub fn BufferedReader.skip(this: BufferedReader, count: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    if count < 0i64 {
+        BufferedReader.skip_x1(vm, mut th)?
+        return 0
+    }
+    let sf = th.enter(1, 2, vm)?
+    let mm1: Object = Reader { r: this.r }.lock_(vm).nn(0x67799b9)?.keep(sf, 0, vm)
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        {
+            BufferedReader.open(this, vm, mut th)?
+            let left: i64 = count
+            while left > 0i64 {
+                th.poll(vm)
+                if (this.at_(vm) >= this.n_(vm)) && !BufferedReader.fill(this, vm, mut th)? {
+                    break
+                }
+                if this.skipLF_(vm) {
+                    this.skipLF_set(false, vm)
+                    if this.c_(vm).at(this.at_(vm), 0x89d142f, vm)? == '\n' {
+                        this.at_set(this.at_(vm) + 1, vm)
+                    }
+                }
+                let k: i32 = Math.min_long_long(left, (this.n_(vm) - this.at_(vm)).to_i64()).to_i32()
+                this.at_set(this.at_(vm) + k, vm)
+                left = left - k.to_i64()
+            }
+            let rr3: i64 = count - left
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return leave(rr3, sf, mut th)
+        }
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = sf + 1
+        th.more(sf, 1, 2, vm)
+        vm.st(sf + 1, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    return 0
+}
+
+// A part of skip that ends with an exception.
+@cold fn BufferedReader.skip_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.begin(1, vm)
+    th.begun(sf, vm)?
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_skip_value_is_negative__e5a8, vm, mut th)? }).r)
 }
 
 @overflow(wrap)
@@ -358,7 +435,7 @@ pub fn BufferedReader.reset(this: BufferedReader, vm: VM, mut th: Th) needs { Os
         {
             BufferedReader.open(this, vm, mut th)?
             if this.mark_(vm) < 0 {
-                BufferedReader.reset_x1(vm, mut th)?
+                BufferedReader.reset_x1(this, vm, mut th)?
                 th.sp = sf; return ()
             }
             this.at_set(this.mark_(vm), vm)
@@ -376,10 +453,11 @@ pub fn BufferedReader.reset(this: BufferedReader, vm: VM, mut th: Th) needs { Os
 }
 
 // A part of reset that ends with an exception.
-@cold fn BufferedReader.reset_x1(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+@cold fn BufferedReader.reset_x1(this: BufferedReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.begin(1, vm)
+    vm.st(sf, this.r)
     th.begun(sf, vm)?
-    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(S_Stream_not_marked, vm, mut th)? }).r)
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(if this.mark_(vm) == (-2) { S_Mark_invalid } else { S_Stream_not_marked }, vm, mut th)? }).r)
 }
 
 pub fn BufferedReader.close(this: BufferedReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -427,7 +505,7 @@ pub fn BufferedReader.close(this: BufferedReader, vm: VM, mut th: Th) needs { Os
 
 pub fn BufferedReader.lines(this: BufferedReader, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    return leave(Stream.over(Iterator { r: BufferedReader_1.new(this, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
+    return leave(Stream.over_Iterator(Iterator { r: BufferedReader_1.new(this, vm, mut th)?.r }.keep(sf, 0, vm), vm, mut th)?, sf, mut th)
 }
 
 // class java.io.BufferedReader$1 implements java.util.Iterator

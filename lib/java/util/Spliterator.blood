@@ -2,7 +2,7 @@ namespace stla
 
 // Translated from java/util/Spliterator.java
 
-// Only a carrier for an iterator, to make a stream from.
+// The elements that are left, one after the other. Nobody works on parts of them at the same time here, so it never splits.
 // class java.util.Spliterator
 @derive(Copy, Eq) pub struct Spliterator { pub r: u32 }
 pub const Spliterator.null: Spliterator = Spliterator { r: 0 }
@@ -10,19 +10,80 @@ pub const Spliterator.null: Spliterator = Spliterator { r: 0 }
 @inline(always) pub fn Spliterator.keep(this: Spliterator, sf: u32, k: u64, vm: VM) -> Spliterator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Spliterator.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Spliterator }
 @inline(always) pub fn Spliterator.cast(o: u32, vm: VM) -> Spliterator fails { Ex } { if o != 0 && !Spliterator.is(o, vm) { fail badCast(o, C_Spliterator, vm) }; Spliterator { r: o } }
+pub const Spliterator.DISTINCT: i32 = 1
+pub const Spliterator.SORTED: i32 = 4
 pub const Spliterator.ORDERED: i32 = 16
+pub const Spliterator.SIZED: i32 = 64
+pub const Spliterator.NONNULL: i32 = 256
+pub const Spliterator.IMMUTABLE: i32 = 1024
+pub const Spliterator.CONCURRENT: i32 = 4096
+pub const Spliterator.SUBSIZED: i32 = 16384
 @inline(always) pub fn Spliterator.it_(this: Spliterator, vm: VM) -> Iterator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Iterator { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
 /// For an object that was just made: nothing was collected since then.
 @inline(always) pub fn Spliterator.it_new(this: Spliterator, v: Iterator, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Spliterator.it_set(this: Spliterator, v: Iterator, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
+@inline(always) @overflow(wrap) pub fn Spliterator.kind_(this: Spliterator, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Spliterator.kind_set(this: Spliterator, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
-@inline(always) pub fn Spliterator.init(this: Spliterator, it: Iterator, vm: VM) {
-    this.it_new(it, vm)
+@inline(always) pub fn Spliterator.init_Iterator(this: Spliterator, it: Iterator, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Spliterator.init_Iterator_int(this, it, 0, vm, mut th)?
     return ()
 }
-pub fn Spliterator.new(a0: Iterator, vm: VM, mut th: Th) -> Spliterator needs { Os } fails { Ex } {
-    let this = Spliterator { r: alloc(C_Spliterator, 2, vm, mut th)? }
-    this.init(a0, vm)
+pub fn Spliterator.new_Iterator(a0: Iterator, vm: VM, mut th: Th) -> Spliterator needs { Os } fails { Ex } {
+    let this = Spliterator { r: alloc(C_Spliterator, 3, vm, mut th)? }
+    this.init_Iterator(a0, vm, mut th)?
     published()
     return this
+}
+
+@inline(always) pub fn Spliterator.init_Iterator_int(this: Spliterator, it: Iterator, kind: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.it_set(Iterator.cast(Objects.requireNonNull_Object(Object { r: it.r }, vm, mut th)?.r, vm)?, vm)
+    this.kind_set(kind, vm)
+    return ()
+}
+pub fn Spliterator.new_Iterator_int(a0: Iterator, a1: i32, vm: VM, mut th: Th) -> Spliterator needs { Os } fails { Ex } {
+    let this = Spliterator { r: alloc(C_Spliterator, 3, vm, mut th)? }
+    this.init_Iterator_int(a0, a1, vm, mut th)?
+    published()
+    return this
+}
+
+pub fn Spliterator.tryAdvance(this: Spliterator, action: Consumer, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let _ = Objects.requireNonNull_Object(Object { r: action.r }, vm, mut th)?
+    if !Iterator.hasNext_v(this.it_(vm).nn(0xd6fc03b)?, vm, mut th)? {
+        return false
+    }
+    let sf = th.enter(1, 1, vm)?
+    { let t1: Consumer = action; let t2: Object = Iterator.next_v(this.it_(vm).nn(0x136e6b4)?, vm, mut th)?.keep(sf, 0, vm); Consumer.accept_v(t1.nn(0x63190ca)?, t2, vm, mut th)? }
+    return leave(true, sf, mut th)
+}
+
+pub fn Spliterator.forEachRemaining(this: Spliterator, action: Consumer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let _ = Objects.requireNonNull_Object(Object { r: action.r }, vm, mut th)?
+    let sf = th.enter(1, 1, vm)?
+    while Iterator.hasNext_v(this.it_(vm).nn(0xd6fc03b)?, vm, mut th)? {
+        th.poll(vm)
+        { let t1: Consumer = action; let t2: Object = Iterator.next_v(this.it_(vm).nn(0x136e6b4)?, vm, mut th)?.keep(sf, 0, vm); Consumer.accept_v(t1.nn(0x63190ca)?, t2, vm, mut th)? }
+    }
+    th.sp = sf; return ()
+}
+
+@inline(always) pub fn Spliterator.trySplit(this: Spliterator) -> Spliterator {
+    return Spliterator.null
+}
+
+@inline(always) pub fn Spliterator.estimateSize(this: Spliterator) -> i64 {
+    return Long.MAX_VALUE
+}
+
+@inline(always) pub fn Spliterator.getExactSizeIfKnown(this: Spliterator) -> i64 {
+    return -1i64
+}
+
+@inline(always) pub fn Spliterator.characteristics(this: Spliterator, vm: VM) -> i32 {
+    return this.kind_(vm)
+}
+
+@inline(always) @overflow(wrap) pub fn Spliterator.hasCharacteristics(this: Spliterator, characteristics: i32, vm: VM) -> bool {
+    return (this.kind_(vm) & characteristics) == characteristics
 }

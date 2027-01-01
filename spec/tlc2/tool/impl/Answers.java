@@ -17,14 +17,18 @@ import util.UniqueString;
  *   and it only counts as sorted from some time on. If the definition has done that to one of its arguments, it's done again for the arguments of whoever asks.
  * - The answer can't change any more either, or it's a new record with such parts, and then each one who asks gets a new one, too. There was no error and no warning on the way.
  *
- * Each thread has its own. An answer has one place, and the next one that belongs there takes it. When the collector goes through everything, it empties the table first: nothing stays in memory for it (`stla.Memory.soft`).
+ * Each thread has its own. An answer has two places, and the third one that belongs there takes that of the older one. Loops have places of their own. When the collector goes through everything, it empties the table first: nothing stays in memory for it (`stla.Memory.soft`).
  */
 public final class Answers {
   private static final int BITS = 11, MASK = (1 << BITS) - 1, MIX = 0x9E3779B1;
+  /** Behind the places for definitions there are some for loops: so a loop takes none of these away. 256 have nearly as many answers as 1,024, because most loops are asked for the same thing soon again. */ private static final int LOOPS = 255;
+  /** The first one of the two places for a question: of a loop if there is an `r`. The last answer stands there, and the one before it behind it. */ @Here private static int place(final int h, final Reads r) { return r == null ? h & MASK - 1 : MASK + 1 + (h & LOOPS - 1); }
+  /** What stands at these two places changes them: the last one that somebody has asked for comes first. */
+  @Apart private void swap(final int p) { final Answer k = this.all[p]; final int h = this.at[p]; this.all[p] = this.all[p + 1]; this.at[p] = this.at[p + 1]; this.all[p + 1] = k; this.at[p + 1] = h; }
   /** How many parts somebody compares, or looks at if a value can still change. */ private static final int PARTS = 64;
-  private static final class Answer { Expr body; Value a, b, c, v; int hash, control, then, cost; long was; UniqueString[] names; Value[] values; }
-  /** The collector can empty it whenever something is made: whoever takes an answer out keeps it in a local variable. */ private final Answer[] all = new Answer[1 << BITS]; private final Thread of; private Answers(final Thread t) { of = t; }
-  /** The number of the question whose answer has this place. So whoever finds another one there doesn't have to look at the answer, which can lie anywhere in the memory. */ private final int[] at = new int[1 << BITS];
+  private static final class Answer { /** The body of a definition, or what a loop reads. */ Object of; Value a, b, c, v; int hash, control, then, cost; long was; UniqueString[] names; Value[] values; }
+  /** The collector can empty it whenever something is made: whoever takes an answer out keeps it in a local variable. */ private final Answer[] all = new Answer[MASK + LOOPS + 2]; private final Thread of; private Answers(final Thread t) { of = t; }
+  /** The number of the question whose answer has this place. So whoever finds another one there doesn't have to look at the answer, which can lie anywhere in the memory. */ private final int[] at = new int[MASK + LOOPS + 2];
   private static Answers made(final Thread t) { final Answers x = new Answers(t); return stla.Memory.soft(x.all) ? x : null; }
 
   /** The question: a number for all of it, how many parts may still come, and for each value with parts that somebody has gone through whether it is finished (1), a record that nobody has sorted (2), or something else (3): two bits for each. With the same parts, that says which ones can still change. `open`: these records, `opens` of them. */
@@ -36,12 +40,14 @@ public final class Answers {
    */
   private int[] luck = new int[1 << 12]; private static int definitions;
   /** What a question costs that finds nothing, and one that finds something, in expressions; and how many expressions a definition has at least that anybody asks for. */ private static final int MISSED = 10, FOUND = 3, LEAST = -640, MOST = 2048, SHORT = 512, LONGEST = 1 << 17, LARGE = 6;
-  /** For tests: a call whose answer is there is worked out all the same, and both have to be the same. At the end it says how many there were: a run in which nothing was compared proves nothing. */ private static final boolean CHECK = "check".equals(System.getProperty("stla.answers")); private static volatile long checked;
-  static { if (CHECK) Runtime.getRuntime().addShutdownHook(new Thread(() -> System.err.println("ANSWERS " + checked + " compared"))); }
+  /** For tests: a call whose answer is there is worked out all the same, and both have to be the same. At the end it says how many there were: a run in which nothing was compared proves nothing. */ private static final boolean CHECK = "check".equals(System.getProperty("stla.answers")); private static volatile long checked, loops;
+  static { if (CHECK) Runtime.getRuntime().addShutdownHook(new Thread(() -> System.err.println("ANSWERS " + checked + " compared, " + loops + " of them of loops"))); }
   /** The number of a definition whose answers can be kept, else 0. Whoever asks has the lock of `SymbolNode`. */
   static int number(final Tool t, final OpDefNode d) {
     if (!t.keeps()) return 0; if (d.asked == 0) { final int n = d.getParams().length; d.asked = n > 0 && n <= 3 && d.solid && size(d.getBody(), LARGE) <= 0 ? 4 * ++definitions : -1; } return Math.max(0, d.asked);
   }
+  /** The number of a loop, see `Reads`. Whoever asks has the lock of `SymbolNode`. */
+  static int number() { return 4 * ++definitions; }
   /** Whether a body has so many expressions: what is left is 0 or less then. */
   private static int size(final SemanticNode e, int n) { if (e == null || --n <= 0) return n; final SemanticNode[] l = e.getChildren(); if (l != null) for (final SemanticNode x : l) if ((n = size(x, n)) <= 0) return n; return n; }
   private void counts(final int at, final int by) {
@@ -59,9 +65,14 @@ public final class Answers {
     final Answers x = m.answers; if (x == null) return begins(t, s, c, m); final int[] l = x.luck; final int at = s.asked; if (at >= l.length) return begins(t, s, c, m);
     final int k = l[at]; if (k > 0) { l[at] = k - 1; return t.go(s.body, c, m); } return x.asked(t, s, c, m);
   }
-  @Apart private static Value begins(final Tool t, final Calls.Site s, final Context c, final Moment m) {
-    final Answers x = m.answers != null ? m.answers : mine(t, m); if (x == null) return t.go(s.body, c, m); if (s.asked + 4 > x.luck.length) x.luck = java.util.Arrays.copyOf(x.luck, Math.max(2 * x.luck.length, s.asked + 4)); return of(t, s, c, m);
+  @Apart private static Value begins(final Tool t, final Calls.Site s, final Context c, final Moment m) { return room(t, s.asked, m) ? of(t, s, c, m) : t.go(s.body, c, m); }
+  /** Whether this thread has answers, with room for the numbers of this definition or loop from now on. */
+  private static boolean room(final Tool t, final int at, final Moment m) { final Answers x = m.answers != null ? m.answers : mine(t, m); if (x == null) return false; if (at + 4 > x.luck.length) x.luck = java.util.Arrays.copyOf(x.luck, Math.max(2 * x.luck.length, at + 4)); return true; }
+  /** The value of a loop, see `Reads`. What an instance has put in place of a constant isn't a part of the question. */
+  @Jump static Value of(final Tool t, final Reads r, final Context c, final Moment m) {
+    final Answers x = m.answers; if (x == null || r.asked >= x.luck.length) return begins(t, r, c, m); final int[] l = x.luck; final int at = r.asked, k = l[at]; if (k > 0) { l[at] = k - 1; return Loops.work(t, r, c, m); } return c.isOpen() ? Loops.work(t, r, c, m) : x.asked(t, r, c, m);
   }
+  @Apart private static Value begins(final Tool t, final Reads r, final Context c, final Moment m) { return room(t, r.asked, m) ? of(t, r, c, m) : Loops.work(t, r, c, m); }
 
   private boolean ordered(final UniqueString[] n) {
     final int k = System.identityHashCode(n) >>> 1 & 63; if (this.ordered[k] == n) return true; for (int i = 1; i < n.length; i++) if (n[i - 1].compareTo(n[i]) >= 0) return false; this.ordered[k] = n; return true;
@@ -77,31 +88,39 @@ public final class Answers {
   private static boolean apart(final RecordValue[] l, final int n) { for (int i = 1; i < n; i++) for (int j = 0; j < i; j++) if (l[i] == l[j]) return false; return true; }
 
   @Apart private Value asked(final Tool t, final Calls.Site s, final Context c, final Moment m) {
-    Value a = null, b = null, d = null; final int n = s.formals.length, at = s.asked; if ((a = c.near(s.p1)) == null || n > 1 && (b = c.near(s.p2)) == null || n > 2 && (d = c.near(s.p3)) == null) { this.counts(at, -1); return t.go(s.body, c, m); }
-    this.left = PARTS; this.opens = 0; this.codes = 0; this.hash = at ^ m.control << 24; if (!this.ask(a) || n > 1 && !this.ask(b) || n > 2 && !this.ask(d)) { for (int i = 0; i < this.opens; i++) this.open[i] = null; this.counts(at, -MISSED); return t.go(s.body, c, m); }
-    int h = this.hash; h ^= h >>> 15; h *= MIX; h ^= h >>> 13; final long was = this.codes; final int opens = this.opens; final Answer k = this.at[h & MASK] == h ? this.all[h & MASK] : null;
-    if (k != null && k.hash == h && k.body == s.body && k.control == m.control && k.was == was) {
+    Value a = null, b = null, d = null; final int n = s.formals.length; if ((a = c.near(s.p1)) == null || n > 1 && (b = c.near(s.p2)) == null || n > 2 && (d = c.near(s.p3)) == null) { this.counts(s.asked, -1); return t.go(s.body, c, m); } return this.asked(t, s.body, null, s.body, s.asked, n, a, b, d, c, m);
+  }
+  @Apart private Value asked(final Tool t, final Reads r, final Context c, final Moment m) {
+    Value a = null, b = null, d = null; final int n = r.size; if (n > 0 && (a = r.value(t, 0, c, m)) == null || n > 1 && (b = r.value(t, 1, c, m)) == null || n > 2 && (d = r.value(t, 2, c, m)) == null) { this.counts(r.asked, -1); return Loops.work(t, r, c, m); } return this.asked(t, r.loop, r, r, r.asked, n, a, b, d, c, m);
+  }
+  /** Works it out: a loop if there is an `r`, else the body of a definition. */
+  @Here private static Value work(final Tool t, final Expr e, final Reads r, final Context c, final Moment m) { return r != null ? Loops.work(t, r, c, m) : t.go(e, c, m); }
+  /** The same for both: `n` values, and who has asked. */
+  @Apart private Value asked(final Tool t, final Expr e, final Reads r, final Object of, final int at, final int n, final Value a, final Value b, final Value d, final Context c, final Moment m) {
+    this.left = PARTS; this.opens = 0; this.codes = 0; this.hash = at ^ m.control << 24; if (n > 0 && !this.ask(a) || n > 1 && !this.ask(b) || n > 2 && !this.ask(d)) { for (int i = 0; i < this.opens; i++) this.open[i] = null; this.counts(at, -MISSED); return work(t, e, r, c, m); }
+    int h = this.hash; h ^= h >>> 15; h *= MIX; h ^= h >>> 13; final long was = this.codes; final int opens = this.opens; final int p = place(h, r); if (this.at[p] != h && this.at[p + 1] == h) this.swap(p); final Answer k = this.at[p] == h ? this.all[p] : null;
+    if (k != null && k.hash == h && k.of == of && k.control == m.control && k.was == was) {
       this.may[0] = PARTS; if (Itself.same(k.a, a, this.may) && Itself.same(k.b, b, this.may) && Itself.same(k.c, d, this.may) && (k.then == 0 || apart(this.open, opens)) && t.costs(k.cost)) {
         if (k.a != a) k.a = a; if (k.b != b) k.b = b; if (k.c != d) k.c = d; // the next one who asks has these objects sooner than the ones from before
-        if (CHECK) return this.checks(t, s, c, m, k, opens); for (int i = 0; i < opens; i++) { if ((k.then & 1 << i) != 0) this.open[i].normalize(); this.open[i] = null; } this.counts(at, k.cost < 0 ? 16 : Math.min(k.cost, 1024) - FOUND); return k.names != null ? new RecordValue(k.names, k.values, false, m.cm) : k.v;
+        if (CHECK) return this.checks(t, e, r, c, m, k, opens); for (int i = 0; i < opens; i++) { if ((k.then & 1 << i) != 0) this.open[i].normalize(); this.open[i] = null; } this.counts(at, k.cost < 0 ? 16 : Math.min(k.cost, 1024) - FOUND); return k.names != null ? new RecordValue(k.names, k.values, false, m.cm) : k.v;
       }
     }
-    this.counts(at, -MISSED); return this.keeps(t, s, c, m, h, was, opens == 0 ? null : this.opened(opens));
+    this.counts(at, -MISSED); return this.keeps(t, e, r, of, a, b, d, c, m, h, was, opens == 0 ? null : this.opened(opens));
   }
   /** The records of the question that nobody has sorted yet. They don't stay in memory for it. */
   private RecordValue[] opened(final int n) { final RecordValue[] l = java.util.Arrays.copyOf(this.open, n); for (int i = 0; i < n; i++) this.open[i] = null; return l; }
-  private Value checks(final Tool t, final Calls.Site s, final Context c, final Moment m, final Answer k, final int opens) {
-    final RecordValue[] l = java.util.Arrays.copyOf(this.open, opens); final Value had = k.names != null ? new RecordValue(k.names, k.values, false) : k.v; final int then = k.then; final Value v = t.go(s.body, c, m); int now = 0; for (int i = 0; i < opens; i++) if (l[i].isNormalized()) now |= 1 << i; // while it is worked out, another answer can take this place. Nobody may compare them with `equals`: that sorts a record
-    if (then != now || had.getClass() != v.getClass() || had.isNormalized() != v.isNormalized() || !Itself.same(had, v, new int[] {Integer.MAX_VALUE})) throw new IllegalStateException("another answer was kept for " + s.d.getName() + ": " + had + " and not " + v + ", " + then + " and not " + now); synchronized (Answers.class) { checked++; } return v;
+  private Value checks(final Tool t, final Expr e, final Reads r, final Context c, final Moment m, final Answer k, final int opens) {
+    final RecordValue[] l = java.util.Arrays.copyOf(this.open, opens); final Value had = k.names != null ? new RecordValue(k.names, k.values, false) : k.v; final int then = k.then; final Value v = work(t, e, r, c, m); int now = 0; for (int i = 0; i < opens; i++) if (l[i].isNormalized()) now |= 1 << i; // while it is worked out, another answer can take this place. Nobody may compare them with `equals`: that sorts a record
+    if (then != now || had.getClass() != v.getClass() || had.isNormalized() != v.isNormalized() || !Itself.same(had, v, new int[] {Integer.MAX_VALUE})) throw new IllegalStateException("another answer was kept for " + e.node.getLocation() + ": " + had + " and not " + v + ", " + then + " and not " + now); synchronized (Answers.class) { checked++; if (r != null) loops++; } return v;
   }
   /** Works the call out, and keeps what comes out. `open`: the records in the arguments that nobody has sorted yet. With several workers another one can have sorted one of them in between, and nobody knows who it was: so then an answer is only kept if they all are as before. */
-  @Apart private Value keeps(final Tool t, final Calls.Site s, final Context c, final Moment m, final int h, final long was, final RecordValue[] open) {
-    final int w = tlc2.output.MP.warned; final long before = t.work(); final Value v = t.go(s.body, c, m); if (w != tlc2.output.MP.warned) return v; final long cost = t.counted() ? t.work() - before : -1; UniqueString[] names = null; Value[] values = null;
+  @Apart private Value keeps(final Tool t, final Expr e, final Reads r, final Object of, final Value a, final Value b, final Value d, final Context c, final Moment m, final int h, final long was, final RecordValue[] open) {
+    final int w = tlc2.output.MP.warned; final long before = t.work(); final Value v = work(t, e, r, c, m); if (w != tlc2.output.MP.warned) return v; final long cost = t.counted() ? t.work() - before : -1; UniqueString[] names = null; Value[] values = null;
     if (!Itself.settled(v)) {
-      if (!(v instanceof RecordValue) || v.isNormalized()) return v; final RecordValue q = (RecordValue) v; names = q.names; values = q.values; if (!this.ordered(names)) return v; for (final Value y : values) if (!Itself.settled(y)) return v; if (open != null) for (final RecordValue r : open) if (r == v || r.values == values) return v;
+      if (!(v instanceof RecordValue) || v.isNormalized()) return v; final RecordValue q = (RecordValue) v; names = q.names; values = q.values; if (!this.ordered(names)) return v; for (final Value y : values) if (!Itself.settled(y)) return v; if (open != null) for (final RecordValue p : open) if (p == v || p.values == values) return v;
     }
     int then = 0; if (open != null) { for (int i = 0; i < open.length; i++) if (open[i].isNormalized()) then |= 1 << i; if (then != 0 && (!t.only || !apart(open, open.length))) return v; }
-    Answer k = this.all[h & MASK]; if (k == null) this.all[h & MASK] = k = new Answer(); final int n = s.formals.length; k.body = s.body; k.a = c.near(s.p1); k.b = n > 1 ? c.near(s.p2) : null; k.c = n > 2 ? c.near(s.p3) : null; k.v = names == null ? v : null; k.names = names; k.values = values;
-    this.at[h & MASK] = k.hash = h; k.control = m.control; k.was = was; k.then = then; k.cost = cost < 0 || cost > 1 << 29 ? -1 : (int) cost; return v;
+    final int p = place(h, r); this.swap(p); Answer k = this.all[p]; if (k == null) this.all[p] = k = new Answer(); /* the older one of the two goes */ k.of = of; k.a = a; k.b = b; k.c = d; k.v = names == null ? v : null; k.names = names; k.values = values;
+    this.at[p] = k.hash = h; k.control = m.control; k.was = was; k.then = then; k.cost = cost < 0 || cost > 1 << 29 ? -1 : (int) cost; return v;
   }
 }

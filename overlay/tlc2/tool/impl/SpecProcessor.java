@@ -1163,6 +1163,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
                 // for more context.
                 if (def.getLevel() >= 2)
                 {
+               		tla2sany.semantic.LevelNode.settle(); // sTLA+: nobody but the getters of the other fields says that they are needed
                		if (!def.getBody().levelParams.isEmpty()) {
                         Assert.fail(EC.TLC_INVARIANT_VIOLATED_LEVEL, new String[] { def.getName().toString(), "includeWarning" });
                		}

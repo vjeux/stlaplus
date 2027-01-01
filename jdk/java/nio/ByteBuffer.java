@@ -22,6 +22,7 @@ public final class ByteBuffer extends Buffer {
   public long getLong() { return (long) getInt() << 32 | getInt() & 0xffffffffL; }
   public ByteBuffer putInt(int v) { if (remaining() < 4) throw new BufferOverflowException(); return put((byte) (v >> 24)).put((byte) (v >> 16)).put((byte) (v >> 8)).put((byte) v); }
   public ByteBuffer putLong(long v) { if (remaining() < 8) throw new BufferOverflowException(); return putInt((int) (v >> 32)).putInt((int) v); }
+  @Override public String toString() { return "java.nio.HeapByteBuffer[pos=" + pos + " lim=" + limit + " cap=" + b.length + "]"; }
   @Override public ByteBuffer flip() { super.flip(); return this; }
   @Override public ByteBuffer rewind() { super.rewind(); return this; }
   @Override public ByteBuffer clear() { super.clear(); return this; }
