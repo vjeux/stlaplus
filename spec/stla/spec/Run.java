@@ -280,9 +280,11 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
   /**
    * A state has failed, see {@link Turns}. In the store one state is done after the other, and the other workers have stood still. So before an error is reported, they go on, and there is no store any more. No worker makes code now: the end comes soon, and until then all of them should be as fast as in TLC.
    */
-  void release() throws java.io.IOException {
+  void release() throws java.io.IOException { release(false); }
+  /** `out`: the error is printed already, with its trace, see `Live.forget`. */
+  void release(boolean out) throws java.io.IOException {
     if (!still()) return;
-    if (stored()) { if (in instanceof Store) ((Store) in).begins(); in.leave(); } full = line.over = true; line.hope = false; if (live != null) live.release(); for (Run r : line.runs) r.off = true;
+    if (stored()) { if (in instanceof Store) ((Store) in).begins(); in.leave(); } full = line.over = true; line.hope = false; if (live != null) if (out) live.forget(); else live.release(); for (Run r : line.runs) r.off = true;
     count("an error: the others go on"); line.release();
   }
   /** TLC's error for a state that may come from here, see {@link Exact}; null if it has to stay as it is. `r`: null if there is no code for the steps; the initial states can come from code all the same. */

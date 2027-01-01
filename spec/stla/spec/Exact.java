@@ -110,10 +110,19 @@ public final class Exact {
   /** Whether an error is always made again. If not, a state must not have anything in another way than TLC has it: `Compiler.lists`. */
   static boolean always(Tool tool) { return Run.EXACT && !tlc2.TLCGlobals.continuation && pure(tool) && temporal(tool); }
   /**
-   * After an error TLC makes the whole trace once more, for a POSTCONDITION that asks for it (`CounterExample`), and each other worker that comes to an error does that, too. It makes all initial states again for that, and all next states of each state on the way. Without a POSTCONDITION and an ALIAS nobody gets this trace. So it isn't made if nobody can notice how often a predicate is
-   * evaluated: `-coverage` counts that, and the debugger stops there. With `-continue` an error in there would be reported. `-Dstla.trace.again=true`: it's always made, for tests.
+   * After an error TLC makes the whole trace once more, for a POSTCONDITION that asks for it (`CounterExample`), and each other worker that comes to an error does that, too. It makes all initial states again for that, and all next states of each state on the way. Without a POSTCONDITION and an ALIAS nobody gets this trace. The one that TLC brings along itself only looks at the first of them (`console`), see `ours`. So it isn't made if nobody can notice how often a predicate is
+   * evaluated: `-coverage` counts that, and the debugger stops there. With `-continue` an error in there would be reported. TLC's table of names gets the names of that trace all the same, in the same order: a checkpoint that is written behind the error has this table. `-Dstla.trace.again=true`: it's always made, for tests.
    */
-  public static boolean unnoticed(Tool tool) { return !AGAIN && !tlc2.TLCGlobals.continuation && !tlc2.TLCGlobals.Coverage.isEnabled() && tool.getMode() == Tool.Mode.MC && tool.getPostConditionSpecs().length == 0 && !tool.hasAlias() && !tlc2.value.impl.Foreign.any && pure(tool); } private static final boolean AGAIN = Boolean.getBoolean("stla.trace.again");
+  public static boolean unnoticed(Tool tool, boolean console) {
+    if (AGAIN || tlc2.TLCGlobals.continuation || tlc2.TLCGlobals.Coverage.isEnabled() || tool.getMode() != Tool.Mode.MC || tool.hasAlias() || tlc2.value.impl.Foreign.any) return false;
+    Action[] l = tool.getPostConditionSpecs(); if (l.length > 0 && (console || !ours(tool, l)) || !pure(tool)) return false; for (String n : new String[] {"state", "action", "console"}) util.UniqueString.of(n); tool.getCounterExampleDef(); return true;
+  }
+  /** Whether there is nothing but the POSTCONDITION that comes along with each specification without `-noTE`: it writes the trace into a file, and only that of the error that is printed (`CounterExample["console"]`). For all others it's TRUE. So nobody needs their traces. A module of the user's can have the same name. */
+  private static boolean ours(Tool tool, Action[] l) {
+    tla2sany.modanalyzer.SpecObj o = tool.getSpecProcessor().getSpecObj(); tla2sany.modanalyzer.ParseUnit u = o == null ? null : o.parseUnitContext.get(OURS); if (u == null || !u.isLibraryModule()) return false;
+    for (Action a : l) if (a.pred == null || !OURS.equals(a.pred.getLocation().source())) return false; return true;
+  }
+  private static final String OURS = "_TLCTrace"; private static final boolean AGAIN = Boolean.getBoolean("stla.trace.again");
   private static boolean pure(Tool tool) {
     Pure p = new Pure(tool); p.again = p.level = true; for (int i = 0; i < tool.getInitStateSpec().size(); i++) if (!pure(p, tool.getInitStateSpec().elementAt(i))) return false;
     for (Action[] l : new Action[][] {tool.getActions(), tool.getInvariants(), tool.getImpliedActions()}) for (Action a : l) if (!pure(p, a)) return false;

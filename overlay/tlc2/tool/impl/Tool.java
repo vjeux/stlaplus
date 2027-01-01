@@ -730,19 +730,21 @@ public abstract class Tool
   /**
    * sTLA+: `SpecProcessor` begins with the constants. From here until the tool is ready (`young`), one definition after the other gets its value. An expression has its form in this time, too, but whoever counts on a definition that has no value yet hears of it when it gets one (`SymbolNode.valued`), and in the end all of them are looked at once more.
    */
-  final void constants(final ModuleNode[] all) { if (this instanceof FastTool && !coverage) { this.close(all); this.only = alone(); this.young = this.swift = true; } }
+  final void constants(final ModuleNode[] all, final tla2sany.modanalyzer.SpecObj spec) { if (this instanceof FastTool && !coverage) { this.close(all, spec); this.only = alone(); this.young = this.swift = true; } }
   /** sTLA+: while the constants get their values. It has no first value here, and neither has `swift`: `SpecProcessor` works out the constants before Java comes to the fields of this class. */
   boolean young;
   /** sTLA+: the value of a constant that a definition stands in place of, if nobody can notice that it is not worked out again. While the definitions get their values, that only holds until the next one has its value. */
   final Value steady(final SymbolNode n) { return this.steadies != null ? this.steadies.get(n) : this.early != null ? this.early.early(n) : null; }
-  private final void close() { if (this.getSpecProcessor().getSpecObj() != null) this.close(modules(this.getSpecProcessor().getSpecObj().getExternalModuleTable().getModuleNodes())); }
+  private final void close() { if (this.getSpecProcessor().getSpecObj() != null) this.close(this.getSpecProcessor().getSpecObj().getExternalModuleTable().getModuleNodes(), this.getSpecProcessor().getSpecObj()); }
   /** All modules, also those that are written inside of another one. */
   static ModuleNode[] modules(final ModuleNode[] all) { final java.util.LinkedHashSet<ModuleNode> l = new java.util.LinkedHashSet<>(); for (final ModuleNode m : all) with(m, l); return l.toArray(new ModuleNode[0]); }
   private static void with(final ModuleNode m, final java.util.Set<ModuleNode> l) { if (l.add(m)) for (final ModuleNode i : m.getInnerModules()) with(i, l); }
   /** sTLA+: what is known since the constants began; null afterwards. No first value: see `young`. */
   private Stirs stirs;
-  private final void close(final ModuleNode[] all) {
-    this.hands = false; this.guests = false; for (final ModuleNode m : all) for (final OpDefNode d : m.getOpDefs()) if (QuietTool.strange(this.lookup(d))) this.guests = true;
+  private final void close(final ModuleNode[] files, final tla2sany.modanalyzer.SpecObj spec) {
+    final ModuleNode[] all = modules(Stirs.own(files, spec)); // nobody comes to the other ones before the search is over. While the constants get their values, that only saves time: everything is looked at once more when the tool is ready
+    // On purpose, this one asks for all modules: a class of the user's can have an operator for TLC or TLCExt. No case is known where that matters for those that TLC has only brought along.
+    this.hands = false; this.guests = false; for (final ModuleNode m : modules(files)) for (final OpDefNode d : m.getOpDefs()) if (QuietTool.strange(this.lookup(d))) this.guests = true;
     this.settled = false; if (this instanceof FastTool && !coverage && !LazyValue.LAZYEVAL_OFF) { this.stirs = Stirs.mark(this, all, this.stirs); this.settled = this.stirs.settled; } this.calm = this.settled; this.loud = Stirs.loud(); this.hushed = this.settled && !this.stirs.heard; this.bare = this.stirs == null || this.stirs.heard && this.stirs.keeps;
     if (this instanceof FastTool && !coverage) { for (final ModuleNode m : all) for (final OpDefNode d : m.getOpDefs()) d.java = Operators.kind(d, this.lookup(d)); this.direct = true; }
     // An operator in Java that a user has brought gets the chain, and can do with it what it likes.

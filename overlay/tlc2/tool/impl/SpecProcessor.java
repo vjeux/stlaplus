@@ -224,7 +224,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 		if (opDefEvaluator != null) {
 			for (final ModuleNode m : Tool.modules(this.moduleTbl.getModuleNodes())) { for (final OpDefNode d : m.getOpDefs()) { Ours.look(d, this.defns.get(d.getName())); } } // sTLA+
 			specObj.processConstantDefns(this.defns);
-			this.constants(Tool.modules(this.moduleTbl.getModuleNodes())); // sTLA+
+			this.constants(this.moduleTbl.getModuleNodes()); // sTLA+
 
 			// Pre-evaluate all the definitions in the spec that are constants.
 			processConstantDefns();
@@ -258,7 +258,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
     private final Map<ModuleNode, Map<OpDefOrDeclNode, Object>> constantDefns = new HashMap<>();
 
     /** sTLA+: see `Tool.constants`. */
-    private void constants(final ModuleNode[] all) { if (!this.debugged && this.opDefEvaluator instanceof Tool) ((Tool) this.opDefEvaluator).constants(all); }
+    private void constants(final ModuleNode[] all) { if (!this.debugged && this.opDefEvaluator instanceof Tool) ((Tool) this.opDefEvaluator).constants(all, this.specObj); }
     /** sTLA+: one more definition has its value: what anybody has found out about it, or about one that uses it, need not hold any more. */
     private void valued(final tla2sany.semantic.SymbolNode... l) { tlc2.value.impl.Again.valued(); for (final tla2sany.semantic.SymbolNode n : l) n.valued(); }
     // All workers share the value, so it has to be normalized before they read it.

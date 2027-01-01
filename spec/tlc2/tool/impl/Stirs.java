@@ -55,6 +55,17 @@ final class Stirs implements ToolGlobals {
   /** Each LET, and the number of the definition that it stands in. A definition and its instances have the same LET, so one can be there several times. */
   private LetInNode[] lets = new LetInNode[64]; private int[] where = new int[64]; private int many; /** The same number for what is looked at now; 0 if it doesn't count, because it only is looked at for its name. */ private int place;
   /**
+   * The modules that belong to the specification. If a run ends with an error, TLC writes the trace into a file, and the module for that, `_TLCTrace`, comes along with each specification, unless somebody says `-noTE`. It brings `TLCExt` and `TLC` with it: they print, count, and ask for the level. But nobody comes to them before the search is over, and
+   * what can be noticed in there can't be noticed in the specification. So they are left out here: none of their definitions gets a mark, and each call of one goes TLC's own way.
+   *
+   * All others are reached from the root module by EXTENDS and INSTANCE. Whoever asks for one of TLC's modules there has it, and everything counts as before. So it does if one of those that come along isn't TLC's own: a file of the user's can have the same name.
+   */
+  static ModuleNode[] own(final ModuleNode[] all, final tla2sany.modanalyzer.SpecObj spec) {
+    final Set<String> late = spec instanceof ParameterizedSpecObj ? ((ParameterizedSpecObj) spec).late() : Set.of(); if (late.isEmpty()) return all; final Map<String, tla2sany.modanalyzer.ParseUnit> units = spec.parseUnitContext;
+    final Set<String> names = new HashSet<>(); final ArrayDeque<String> left = new ArrayDeque<>(); left.add(spec.getName()); while (!left.isEmpty()) { final String n = left.poll(); final tla2sany.modanalyzer.ParseUnit u = units.get(n); if (u != null && names.add(n)) u.reaches(left, n.equals(spec.getName()) ? late : Set.of()); } // a module inside of another one has no file
+    final List<ModuleNode> l = new ArrayList<>(); for (final ModuleNode m : all) { final String n = m.getName().toString(); if (names.contains(n)) { l.add(m); continue; } final tla2sany.modanalyzer.ParseUnit u = units.get(n); if (u == null || !u.isLibraryModule()) return all; } return l.toArray(new ModuleNode[0]);
+  }
+  /**
    * Looks at all definitions. `settled` is false if TLC has to work them out.
    *
    * It does so twice: before the constants get their values, and when they have them. A definition with a value counts as one that asks for nothing. So the second time nothing can be different unless one that asks for something has a value now, or unless something could be noticed (`loud`), and then nobody has to look again.

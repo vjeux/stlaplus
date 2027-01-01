@@ -645,6 +645,15 @@ public final class Live implements ILiveCheck {
   private void alone() throws IOException { complete(); end(); Run.count("alone after " + given); }
   /** From here on several workers put states into the graph: that is only made for one. */
   void release() throws IOException { if (used) alone(); }
+  /**
+   * The same when an error is out with its trace already, and the others only go on for the numbers of states, see `Turns.goOn`. Nobody looks at the graph any more then, so TLC doesn't get it: with 12,000 states and a tableau that took half a second. TLC's own one begins empty, with the states that come now. So the predicates of a tableau are evaluated for
+   * fewer states, which nobody can notice if none of them prints or fails. For a checkpoint, for `-continue`, and if somebody wants to know what is in the graph, TLC gets it.
+   */
+  void forget() throws IOException {
+    if (!used) return; if (!possible || loud || ordered || TLCGlobals.continuation || TLCGlobals.chkptExplicitlyEnabled() || STATISTICS) { alone(); return; } if (states != null) throw new IllegalStateException("a graph without its states"); forgot = true; end(); Run.count("TLC goes on without the graph, after an error");
+  }
+  private boolean forgot; private static final boolean STATISTICS = Boolean.getBoolean(Liveness.class.getPackage().getName() + ".statistics");
+  private void there() { if (forgot) throw new IllegalStateException("the graph is gone"); }
   private void end() { used = false; numbers = null; steps = null; alike = null; graph.drop(); }
 
   /** What the tests of a side say about a state, and about a step, as TLC writes them down. */
@@ -782,6 +791,7 @@ public final class Live implements ILiveCheck {
   /** Before the workers stop, only bounds are known for it. `check` looks at the exact number. */
   @Override public boolean doLiveCheck() { if (!used) return tlc.doLiveCheck(); for (Side s : sides) if (more(s, s.nodes == 0 ? done : count)) return true; return false; }
   @Override public int check(ITool t, boolean force) throws Exception {
+    there();
     if (!used) return tlc.check(t, force);
     if (back()) { if (Run.COUNTS) Run.count("a check after " + done + " states that are done: gone back"); alone(); return tlc.check(t, true); }
     if (!force && (!TLCGlobals.doLiveness() || !grown())) return EC.NO_ERROR; if (Run.COUNTS) Run.count("a check after " + done + " states that are done");
@@ -789,6 +799,7 @@ public final class Live implements ILiveCheck {
     alone(); return proved(tlc.check(t, true));
   }
   @Override public int finalCheck(ITool t) throws InterruptedException, IOException {
+    there();
     if (!used) return tlc.finalCheck(t);
     if ("off".equals(TLCGlobals.lnCheck)) return EC.NO_ERROR;
     int r = look(true); if (r >= 0) return r;

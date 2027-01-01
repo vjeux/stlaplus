@@ -78,7 +78,7 @@ public final class Turns {
       if (queue instanceof Store.Queue && ((Store.Queue) queue).wanted()) return; begins(l.me, l.next, l.states, l.starts); until = Long.MAX_VALUE;
       own = !still ? 0 : side * Math.max(0, (exact >= 0 ? exact + EACH * l.next : Math.max(1, l.next) * each(mean())) - (wakes ? WAKE : 0));
     }
-    out = true; if (still) try { l.run.release(); } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); } reported1(true, states, own);
+    out = true; if (still) try { l.run.release(true); } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); } reported1(true, states, own);
   }
   /** From now on the expressions count: the first one has failed. */
   private void begins(int me, long next, long states, long starts) { for (IdThread x : who) if (x != null) x.work = 0; through(me, next); in[me << LINE] = FAILED; side = 1; side(); before = states; wakes = states <= workers && starts < workers; for (Tool x : tools) { Few.end(x); x.tells(true); } counts = true; }

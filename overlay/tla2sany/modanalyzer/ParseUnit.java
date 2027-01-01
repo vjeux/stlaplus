@@ -117,6 +117,14 @@ public class ParseUnit {
 
   public final ModulePointer getRootModule()  { return rootModule; }
 
+  /** sTLA+: adds the names of all modules that this file reaches by EXTENDS and INSTANCE, also in a module inside of another one. `not`: whoever stands in there only counts if the file says so itself, and not if a `SpecObj` has put it behind EXTENDS. */
+  public final void reaches(final java.util.Collection<String> to, final java.util.Set<String> not) { reaches(rootModule, to, not); }
+  private static void reaches(final ModulePointer m, final java.util.Collection<String> to, final java.util.Set<String> not) {
+    final ModuleRelatives r = m.getRelatives(); final TreeNode[] own = m.getExtendsDecl().heirs(); for (int i = 1; i < own.length; i += 2) to.add(own[i].getImage());
+    for (int i = 0; i < r.directlyExtendedModuleNames.size(); i++) { final String n = r.directlyExtendedModuleNames.elementAt(i); if (!not.contains(n)) to.add(n); }
+    for (int i = 0; i < r.directlyInstantiatedModuleNames.size(); i++) to.add(r.directlyInstantiatedModuleNames.elementAt(i)); for (int i = 0; i < r.directInnerModules.size(); i++) reaches(r.directInnerModules.elementAt(i), to, not);
+  }
+
   final        Vector<ParseUnit> getExtendees()   { return parseUnitRelatives.extendees; }
 
   final        Vector<ParseUnit> getExtendedBy()  { return parseUnitRelatives.extendedBy; }
