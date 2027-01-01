@@ -54,7 +54,7 @@ function common(my, memory, processors) {
     stla_affinity: () => -1,
     // As a processor does it: 1 / x with 12 bits. Which ones differs from one kind of processor to the other.
     stla_reciprocal: (x) => { half[0] = x; real[0] = Math.round(4096 / real[0]) / 4096; return half[0]; },
-    stla_processor: () => 0, stla_times: () => 0n, stla_code: () => 0n, stla_code_free: () => {}, stla_block: () => 0n, stla_leave: () => {}, stla_drop: () => {}, stla_get64: () => 0n, stla_put64: () => {}, stla_get32: () => 0, stla_put32: () => {}, stla_move: () => {}, stla_fill: () => {}, stla_heap: () => 0n, stla_extend: () => -1, stla_give_back: () => {}, stla_enter: () => 0n,
+    stla_processor: () => 0, stla_times: () => 0n, stla_code: () => 0n, stla_code_free: () => {}, stla_block: () => 0n, stla_large: () => {}, stla_leave: () => {}, stla_drop: () => {}, stla_get64: () => 0n, stla_put64: () => {}, stla_get32: () => 0, stla_put32: () => {}, stla_move: () => {}, stla_fill: () => {}, stla_heap: () => 0n, stla_extend: () => -1, stla_give_back: () => {}, stla_enter: () => 0n,
     stla_sysconf: id => BigInt(id === 84 ? processors : 65536),
     stla_getrandom: (p, n) => {
       const b = new Uint8Array(n);
