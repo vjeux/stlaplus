@@ -97,7 +97,7 @@ public abstract class SemanticNode
 
   /* Sets tool number toolId to obj.   */
   public final void setToolObject(int toolId, Object obj) {
-    final tlc2.tool.impl.Expr e = this.expr; if (e != null) e.form = 0; // sTLA+: a number or a string has its value here, and `Once` its mark
+    final tlc2.tool.impl.Expr e = this.expr; if (e != null) e.written(toolId); // sTLA+
     if (this.tools.length <= toolId) {
       Object[] newTools = new Object[toolId+1];
       System.arraycopy(this.tools, 0, newTools, 0, this.tools.length);

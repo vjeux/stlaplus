@@ -75,12 +75,12 @@ public class TLAplusParser implements tla2sany.st.SyntaxTreeConstants, ParseTree
 
   private Plain.Names names; // sTLA+
 
-  /** sTLA+: with pieces for plain data, see `Plain`. If there is any error, a new parser reads the same text without them: it says what TLC says, and its tree is the one that counts. */
+  /** sTLA+: with pieces for plain data, see `Plain`. If there is any error, a new parser reads the same text without them: it says what TLC says, and its tree is the one that counts. SANY's lexer counts the comments that are open for the whole program, and after an open one at the end of a file the next file begins with them. So both readings have to begin with the same number. */
   public boolean parse() {
     if (token_source.plain == null) return parse1();
-    Throwable first = null; try { ParseTree = CompilationUnit(); if (PErrors.empty() && heirsIndex == 0) { forget(); return true; } } catch (ParseException | RuntimeException | Error e) { first = e; }
+    final int open = TLAplusParserTokenManager.bracketCount; Throwable first = null; try { ParseTree = CompilationUnit(); if (PErrors.empty() && heirsIndex == 0) { forget(); return true; } } catch (ParseException | RuntimeException | Error e) { first = e; }
     final SimpleCharStream s = jj_input_stream.again(); final TLAplusParser p = new TLAplusParser(new TLAplusParserTokenManager(s)); p.jj_input_stream = s; p.out = out; forget(); names = null;
-    final boolean r; try { r = p.parse1(); } finally { ParseTree = p.ParseTree; mn = p.mn; PErrors = p.PErrors; dependencyList.removeAllElements(); for (int i = 0; i < p.dependencyList.size(); i++) dependencyList.addElement(p.dependencyList.elementAt(i)); }
+    final boolean r; TLAplusParserTokenManager.bracketCount = open; try { r = p.parse1(); } finally { ParseTree = p.ParseTree; mn = p.mn; PErrors = p.PErrors; dependencyList.removeAllElements(); for (int i = 0; i < p.dependencyList.size(); i++) dependencyList.addElement(p.dependencyList.elementAt(i)); }
     if (r && Plain.CHECK) throw new IllegalStateException("read once more for nothing", first);
     return r;
   }

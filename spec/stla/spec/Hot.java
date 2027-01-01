@@ -11,7 +11,7 @@ import tlc2.value.impl.*;
  */
 final class Hot implements QuietTool.Bodies {
   private volatile Engine engine; Hot(Engine e) { engine = e; }
-  /** Nobody uses the engine any more. The evaluator keeps each body at its place in the specification, and that stays. So nothing may lead from here to the values any more: they can take a quarter of the memory. */
+  /** Nobody uses the engine any more. Whoever still has the evaluator has the bodies, too, so nothing may lead from here to the values any more: they can take a quarter of the memory. */
   void leave() { engine = null; }
   /** Members that the evaluator does before there is code for more like them. So often a body can get code: the members can have another form later on, and names from outside another value. */
   private static final int FIRST = Run.MACHINE == 2 ? 20 : 500, TIMES = 12;

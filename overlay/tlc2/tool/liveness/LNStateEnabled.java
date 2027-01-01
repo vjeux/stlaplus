@@ -54,7 +54,7 @@ class LNStateEnabled extends LNState {
 		if (quiet == 1 || tlc2.value.impl.Foreign.any || !(tool instanceof tlc2.tool.impl.FastTool)) { return eval1(tool, s1, s2); } // after an error, TLC does it once more and writes down each expression that it comes to
 		final tlc2.value.impl.Value k = known.value(s1);
 		if (k != null) { return ((tlc2.value.impl.BoolValue) k).val; }
-		final long w = tlc2.output.MP.warned;
+		final int w = tlc2.output.MP.warned;
 		final boolean r = eval1(tool, s1, s2);
 		known.keep(s1, r ? tlc2.value.impl.BoolValue.ValTrue : tlc2.value.impl.BoolValue.ValFalse, w);
 		return r;

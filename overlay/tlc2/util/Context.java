@@ -44,11 +44,11 @@ public final class Context implements Iterator<Context> {
 	private final Context next;
 	/**
 	 * sTLA+: one bit for the name of this context and of all behind it. If the bit of a name is not set, it is in none of them, and nobody has to walk through the
-	 * chain. TLC does that for each use of an operator, and in a deep recursion the chain is long. The last two bits say something else, see `isOpen` and `isMixed`: there are very many of these objects, so each of them is small.
+	 * chain. TLC does that for each use of an operator, and in a deep recursion the chain is long. The last three bits say something else, see `isOpen`, `isMixed` and `isCut`: there are very many of these objects, so each of them is small.
 	 */
 	private final int names;
-	private static final int OPEN = 1 << 30, MIXED = 1 << 31;
-	private static int bit(final SymbolNode name) { if (name == null) return 0; final int k = name.getUid() & 31; return 1 << (k < 30 ? k : k - 8); }
+	private static final int CUT = 1 << 29, OPEN = 1 << 30, MIXED = 1 << 31;
+	private static int bit(final SymbolNode name) { if (name == null) return 0; final int k = name.getUid() & 31; return 1 << (k < 29 ? k : k - 8); }
 
 	public final static Context Empty = new Context(null, null, null);
 	
@@ -60,6 +60,11 @@ public final class Context implements Iterator<Context> {
 	public final boolean isOpen() { return (names & OPEN) != 0; }
 	/** sTLA+: whether one of these is something else than a constant or a variable. */
 	public final boolean isMixed() { return (names & MIXED) != 0; }
+	/**
+	 * sTLA+: whether this is inside of an ENABLED, and an instance around that puts something in place of a variable. Then the variable has two meanings here: for whoever asks with a prime it is the one of the module, for all others what the instance has put in its place (`lookup` with `cutoff`). An operator that Java asks, such as a LAMBDA, does so without a prime even
+	 * where everything around it has one. So an argument has two values, and nobody may have worked it out for all who ask: TLC puts it off, and works it out again for somebody who asks in another way.
+	 */
+	public final boolean isCut() { return (names & CUT) != 0; }
 	/** sTLA+: what a definition of a module sees instead of the names of whoever uses it. It is not empty, because TLCEval keeps what it has worked out where there is no name at all. */
 	private static Context shut;
 	public final Context shut() {
@@ -92,6 +97,7 @@ public final class Context implements Iterator<Context> {
 			// one (Branch -> Empty).
 			return BaseBranch;
 		}
+		if (base.isOpen()) for (Context c = base; c != null && c != Empty; c = c.next) if (c.name != null && c.name.getKind() == tla2sany.semantic.ASTConstants.VariableDeclKind) return new Context(null, null, null, base, base.names | CUT); // sTLA+: see `isCut`
 		return new Context(null, null, base);
 	}
 
@@ -115,7 +121,7 @@ public final class Context implements Iterator<Context> {
 	 * sTLA+: `let` for an argument of a definition that sees nothing but its own names, on top of `shut` or of its other arguments. None of these is open or mixed, and there are so few that whoever looks for something else may walk through them. The name has to be known as `bound` already.
 	 */
 	public final Context arg(final SymbolNode name, final Object value) { return new Context(name, value, plain(value), this, ALL); }
-	private static final int ALL = ~(OPEN | MIXED);
+	private static final int ALL = ~(CUT | OPEN | MIXED);
 	/** sTLA+: the first argument of such a definition. With at least one of them, the chain is never empty (see `shut`), so nothing has to stand behind it. */
 	public static Context first(final SymbolNode name, final Object value) { return new Context(name, value, plain(value), Empty, ALL); }
 	/** sTLA+: the same for the name of a LET or of a loop, or for the @ of an EXCEPT: it can stand on top of any other name. It has to be known as `bound`, too. */

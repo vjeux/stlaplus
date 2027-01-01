@@ -60,6 +60,14 @@ public final class Integer extends Number implements Comparable<Integer> {
     long v = Long.parse(s, radix, MIN_VALUE, MAX_VALUE);
     return (int) v;
   }
+  /** The number in a part of a text. An error names the place of the first character that is not part of it. */
+  public static int parseInt(CharSequence s, int beginIndex, int endIndex, int radix) throws NumberFormatException {
+    java.util.Objects.requireNonNull(s); java.util.Objects.checkFromToIndex(beginIndex, endIndex, s.length()); if (radix < 2 || radix > 36) return parseInt(s.subSequence(beginIndex, endIndex).toString(), radix);
+    if (beginIndex == endIndex) throw new NumberFormatException("For input string: \"\"" + (radix == 10 ? "" : " under radix " + radix));
+    boolean minus = s.charAt(beginIndex) == '-'; int i = minus || s.charAt(beginIndex) == '+' ? beginIndex + 1 : beginIndex, from = i; long n = 0;
+    for (; i < endIndex; i++) { int d = Character.digit(s.charAt(i), radix); if (d < 0 || (n = n * radix + d) > (minus ? 1L << 31 : MAX_VALUE)) break; }
+    if (i < endIndex || i == from) throw new NumberFormatException("Error at index " + (i - beginIndex) + " in: \"" + s.subSequence(beginIndex, endIndex) + "\""); return (int) (minus ? -n : n);
+  }
   public static int parseUnsignedInt(String s, int radix) { return (int) Long.parse(s, radix, 0, 0xffffffffL); }
   public static int parseUnsignedInt(String s) { return parseUnsignedInt(s, 10); }
   public static Integer decode(String nm) { return valueOf(Long.decodeRange(nm, MIN_VALUE, MAX_VALUE)); }

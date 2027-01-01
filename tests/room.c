@@ -68,6 +68,8 @@ int main(int n, char **a) {
   if (stla_extend((size_t) 10 << 30, 65536)) wrong++;
   h[((size_t) 10 << 30) + 65535] = 7; if (h[((size_t) 10 << 30) + 65535] != 7 || h[(size_t) 10 << 30]) wrong++;
   if (asks(h) == 0) wrong++;
+  // An array from 3 to 11 MB has small pages at both ends and large ones between, and nothing else changes: not for one of 1 MB, and not for one of 3 MB without a large page of its own.
+  if (asks(h) == 1) { size_t M = 1 << 20; stla_array(3 * M, 8 * M); stla_array(20 * M, M); stla_array(33 * M, 2 * M); int want[] = {1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1}; for (int i = 0; i < 40; i++) if (asks(h + i * M) != (i < 12 ? want[i] : 1)) wrong++; }
   stla_give_back((size_t) 10 << 30, 65536); if (h[((size_t) 10 << 30) + 65535]) wrong++;
   if (asks(h) == 1) wrong++;
   size_t part = stla_block(1 << 20); for (int i = 0; i < 1 << 17; i++) stla_put64(part + i * 8, 5); stla_drop(part + 65536, 131072); for (int i = 0; i < 1 << 17; i++) if (stla_get64(part + i * 8) != (i < 8192 || i >= 24576 ? 5 : 0)) wrong++;

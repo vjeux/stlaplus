@@ -519,8 +519,8 @@ final class Questions {
   }
   /** The members of a set as bits of a list, see `V.Set`: word number `j`. All other members have to be comparable with those of the list, but nobody hears of them. */
   int bits(Code code, Value[] list, int set, int j) { Among q = among(list); return direct(code, "bits" + content(list), new Terms.Question() { @Override long answer(long a, long b) { return q.of(a) ? q.bits[(int) b] : Terms.NO; } }, set, code.constant(j)); }
-  /** Whether all members of a set have a place in a list. `how` = 1: a model value has none, so it is no such set; 2: an interval is none either. */
-  int inside(Code code, Value[] list, int set, int how) { Among q = among(list); int r = direct(code, "inside" + how + "," + content(list), new Terms.Question() { @Override long answer(long a, long b) { int k = terms.kind(Terms.form(a)); return how == 1 && k == Terms.MOD || how == 2 && k == Terms.RANGE ? 0 : q.of(a) ? q.all ? 1 : 0 : Terms.NO; } }, set, code.constant(0)); if (code.known(r) == null) code.span(r, 0, 1); return r; }
+  /** Whether all members of a set have a place in a list. `how` = 1: a model value has none, so it is no such set, but for one with a type (`A_1`): TLC ends if it has to compare that with a set; 2: an interval is none either. */
+  int inside(Code code, Value[] list, int set, int how) { Among q = among(list); int r = direct(code, "inside" + how + "," + content(list), new Terms.Question() { @Override long answer(long a, long b) { int k = terms.kind(Terms.form(a)); return how == 1 && k == Terms.MOD && ((ModelValue) terms.value(a)).type == 0 || how == 2 && k == Terms.RANGE ? 0 : q.of(a) ? q.all ? 1 : 0 : Terms.NO; } }, set, code.constant(0)); if (code.known(r) == null) code.span(r, 0, 1); return r; }
   private final Map<Integer, Among> lists = new HashMap<>();
   private Among among(Value[] l) { return lists.computeIfAbsent(content(l), k -> new Among(l)); }
   /** The place of each member of the last set in a list. */

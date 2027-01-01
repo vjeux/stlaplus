@@ -43,7 +43,7 @@ public final class Again {
     for (final Value x : v instanceof FcnRcdValue ? ((FcnRcdValue) v).values : Filled.parts(v)) constant(x, deep - 1);
   }
 
-  private final long warned = MP.warned; private Value[] list = new Value[16]; private int n, size;
+  private final int warned = MP.warned; private Value[] list = new Value[16]; private int n, size;
   /** One more member. False if there are too many. */
   boolean add(final Value v) {
     size += 1 + (v instanceof FcnRcdValue ? ((FcnRcdValue) v).values.length : v instanceof SetEnumValue ? ((SetEnumValue) v).elems.size() : v instanceof TupleValue ? ((TupleValue) v).elems.length : v instanceof RecordValue ? ((RecordValue) v).values.length : 0);

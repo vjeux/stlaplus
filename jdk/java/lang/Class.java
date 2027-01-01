@@ -143,7 +143,11 @@ public final class Class<T> implements java.io.Serializable, java.lang.reflect.T
   /** One of those. */
   static Class<?> standIn(String name) { return of(find(name)); }
   public ClassLoader getClassLoader() { return user != null ? user.loader : isPrimitive() || getName().startsWith("java.") ? null : ClassLoader.getSystemClassLoader(); }
-  public java.security.ProtectionDomain getProtectionDomain() { return new java.security.ProtectionDomain(new java.security.CodeSource(Resources.home())); }
+  /** Where it comes from: the folder or the jar. Nobody knows that of a class of Java's own library, as in Java. */
+  public java.security.ProtectionDomain getProtectionDomain() {
+    java.net.URL u = isArray() || getClassLoader() == null ? null : user != null ? user.loader.place(getName().replace('.', '/') + ".class") : Resources.home();
+    return new java.security.ProtectionDomain(u == null ? null : new java.security.CodeSource(u));
+  }
   private String path(String name) { return name.startsWith("/") ? name.substring(1) : getPackageName().isEmpty() ? name : getPackageName().replace('.', '/') + "/" + name; }
   public java.net.URL getResource(String name) { return user != null ? user.loader.getResource(path(name)) : Resources.url(path(name)); }
   public java.io.InputStream getResourceAsStream(String name) { return user != null ? user.loader.getResourceAsStream(path(name)) : Resources.open(path(name)); }

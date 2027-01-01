@@ -96,7 +96,7 @@ public final class Answers {
   }
   /** Works the call out, and keeps what comes out. `open`: the records in the arguments that nobody has sorted yet. With several workers another one can have sorted one of them in between, and nobody knows who it was: so then an answer is only kept if they all are as before. */
   @Apart private Value keeps(final Tool t, final Calls.Site s, final Context c, final Moment m, final int h, final long was, final RecordValue[] open) {
-    final long w = tlc2.output.MP.warned, before = t.work(); final Value v = t.go(s.body, c, m); if (w != tlc2.output.MP.warned) return v; final long cost = t.counted() ? t.work() - before : -1; UniqueString[] names = null; Value[] values = null;
+    final int w = tlc2.output.MP.warned; final long before = t.work(); final Value v = t.go(s.body, c, m); if (w != tlc2.output.MP.warned) return v; final long cost = t.counted() ? t.work() - before : -1; UniqueString[] names = null; Value[] values = null;
     if (!Itself.settled(v)) {
       if (!(v instanceof RecordValue) || v.isNormalized()) return v; final RecordValue q = (RecordValue) v; names = q.names; values = q.values; if (!this.ordered(names)) return v; for (final Value y : values) if (!Itself.settled(y)) return v; if (open != null) for (final RecordValue r : open) if (r == v || r.values == values) return v;
     }

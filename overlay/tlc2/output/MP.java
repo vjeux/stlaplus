@@ -1920,7 +1920,7 @@ public class MP
      * @param parameters
      */
     /** sTLA+: how many warnings there were, also of those that nobody sees. */
-    public static volatile long warned;
+    public static volatile int warned;
     /** Two workers at once count two: whoever has warned sees it. */
     private static final Object ONE = new Object();
     private static void oneMore() { synchronized (ONE) { warned++; } }

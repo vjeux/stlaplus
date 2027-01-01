@@ -93,6 +93,19 @@ int stla_extend(size_t at, size_t bytes) { return at + bytes <= whole ? mprotect
 /// So many bytes of the heap ask for large pages, see `stla_commit`.
 static size_t large;
 #endif
+/// A new array gets this part of the heap. Some programs make large arrays and only fill them when they have much to do: TLC has two of 8 MB for each run with several workers. But a large page is there as a whole as soon as somebody uses one word in it. So the first and the last one of an array, in which
+/// others have a part too, are small ones. Those between are large, and not there as long as nobody uses them. An array that has no large page for itself stays as it is.
+void stla_array(size_t at, size_t bytes) {
+#if defined(MADV_HUGEPAGE)
+  size_t end = at + bytes, first = (at + ALIGN - 1) & -(size_t) ALIGN, last = end & -(size_t) ALIGN;
+  if (end > large || first >= last) return;
+  if (at < first) madvise(heap + at, first - at, MADV_NOHUGEPAGE);
+  if (last < end) madvise(heap + last, end - last, MADV_NOHUGEPAGE);
+#else
+  (void) at;
+  (void) bytes;
+#endif
+}
 /// Takes memory back that the program does not need. If the system refuses, the program has more than it should, and nothing else changes.
 void stla_give_back(size_t at, size_t bytes) {
   forget(heap + at, bytes);
@@ -326,6 +339,7 @@ int stla_extend(size_t at, size_t bytes) {
 int stla_commit(size_t bytes, int pages) { (void) pages; return stla_extend(0, bytes); }
 /// The next one who touches it gets new memory, with zeros.
 void stla_give_back(size_t at, size_t bytes) { VirtualFree(heap + at, bytes, MEM_DECOMMIT); }
+void stla_array(size_t at, size_t bytes) { (void) at; (void) bytes; }
 size_t stla_block(size_t bytes) {
   size_t p = (size_t) VirtualAlloc(0, bytes, MEM_RESERVE, PAGE_READWRITE);
   if (!p) return 0;

@@ -5,7 +5,6 @@ import java.util.IdentityHashMap;
 import java.util.Map;
 import tla2sany.semantic.ExprOrOpArgNode;
 import tla2sany.semantic.FormalParamNode;
-import tla2sany.semantic.FrontEnd;
 import tla2sany.semantic.OpApplNode;
 import tla2sany.semantic.OpArgNode;
 import tla2sany.semantic.OpDefNode;
@@ -67,10 +66,16 @@ public final class QuietTool extends Tool {
   /** Another way to work out the body of a loop for one member. The names of the member are the first ones of the context. Null if there is none, or not yet; then `was` hears of the result. */
   public interface Body { Value of(Context c, int control); void was(Value v); }
   public interface Bodies { Body body(SemanticNode e, int names); }
-  public Bodies bodies; private final int mine = FrontEnd.getToolId(); private static final boolean TWICE = Integer.getInteger("stla.compile.machine", 1) == 2;
+  public Bodies bodies; private static final boolean TWICE = Integer.getInteger("stla.compile.machine", 1) == 2;
+  /**
+   * The bodies of the loops that this tool has come to. They stand in a list of its own, and not at the node as TLC's own values do (`setToolObject`): all workers have the same nodes, and a new mark at one of them says that everybody has to look at it once more. This comes up in the middle of the search, while others work that very body out,
+   * see `found/BodyLookedAtAnew`. An `IdentityHashMap` won't do: this is asked for each expression, and hardly any of them is one of these.
+   */
+  private final Map<SemanticNode, Body> marked = new IdentityHashMap<>(); private static final int FILTER = 1 << 12; private final boolean[] some = new boolean[FILTER]; private static int place(SemanticNode e) { return e.getUid() & FILTER - 1; }
+  private Body marked(SemanticNode e) { return some[place(e)] ? marked.get(e) : null; }
   private void loop(OpApplNode e, int op) {
-    if (bodies == null || e.getArgs().length != 1 || e.getArgs()[0].getToolObject(mine) != null || op != OPCODE_be && op != OPCODE_bf && op != OPCODE_sso && op != OPCODE_soa && op != OPCODE_bc && op != OPCODE_fc && op != OPCODE_nrfs) return;
-    int n = 0; if (e.getBdedQuantSymbolLists() == null) return; for (FormalParamNode[] l : e.getBdedQuantSymbolLists()) n += l.length; e.getArgs()[0].setToolObject(mine, bodies.body(e.getArgs()[0], n));
+    if (bodies == null || e.getArgs().length != 1 || marked(e.getArgs()[0]) != null || op != OPCODE_be && op != OPCODE_bf && op != OPCODE_sso && op != OPCODE_soa && op != OPCODE_bc && op != OPCODE_fc && op != OPCODE_nrfs) return;
+    int n = 0; if (e.getBdedQuantSymbolLists() == null) return; for (FormalParamNode[] l : e.getBdedQuantSymbolLists()) n += l.length; some[place(e.getArgs()[0])] = true; marked.put(e.getArgs()[0], bodies.body(e.getArgs()[0], n));
   }
 
   // What an operator in Java does: PURE only looks at its arguments. STRINGS: it can make a new string from one. FOLD: it goes through a set as TLC holds it. FINITE: it sees whether TLC has listed a function. LOOPS: it goes through the arguments of a function with a loop of its own, see `Filled.loops`. TEXT: it makes a text of a value, and that can show how the value was written, but for numbers, booleans, strings and model values: these always have the same one.
@@ -143,7 +148,7 @@ public final class QuietTool extends Tool {
   @Override public Value eval(SemanticNode expr, Context c, TLCState s0, TLCState s1, int control, CostModel cm) {
     if (nodes != null && nodes[first] == expr) { Value v = values[first++]; if (first == nodes.length) nodes = null; return v; }
     if (--left < 0) throw new Stop("too many steps"); if (depth > DEEP) { left = -1; throw new Stop("too many steps"); }
-    Body b = (Body) expr.getToolObject(mine); Value w = null; if (b != null) { inner++; try { w = b.of(c, control); } finally { inner--; } if (w != null && !TWICE) return w; }
+    Body b = marked(expr); Value w = null; if (b != null) { inner++; try { w = b.of(c, control); } finally { inner--; } if (w != null && !TWICE) return w; }
     int d = depth++; Value v = evalImpl(expr, c, s0, s1, control, cm); depth = d; if (b != null) { b.was(v); if (w != null && !(w.equals(v) && w.toString().equals(v.toString()))) throw new IllegalStateException("code for " + expr.getLocation() + " gives " + w + ", TLC " + v); }
     if (expr instanceof OpArgNode && v instanceof OpValue && !(v instanceof OpLambdaValue) && !free(v)) throw new Stop("an operator in Java as an argument"); // who gets it calls it without asking here
     return v;

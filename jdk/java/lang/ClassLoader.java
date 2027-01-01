@@ -57,6 +57,8 @@ public class ClassLoader {
 
   public URL getResource(String name) { URL u = up == null ? null : up.getResource(name); return u != null ? u : findResource(name); }
   protected URL findResource(String name) { return this == ONE ? Resources.url(name) : null; }
+  /** The folder or the jar in which this loader finds a file. */
+  protected URL place(String name) { return this == ONE ? Resources.place(name) : null; }
   public InputStream getResourceAsStream(String name) { URL u = getResource(name); try { return u == null ? null : u.openStream(); } catch (IOException e) { return null; } }
   public Enumeration<URL> getResources(String name) throws IOException { List<URL> l = up == null ? new ArrayList<>() : Collections.list(up.getResources(name)); l.addAll(Collections.list(findResources(name))); return Collections.enumeration(l); }
   protected Enumeration<URL> findResources(String name) throws IOException { return Collections.enumeration(this == ONE ? Resources.urls(name) : new ArrayList<>()); }

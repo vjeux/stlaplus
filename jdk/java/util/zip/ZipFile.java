@@ -87,7 +87,7 @@ public class ZipFile implements Closeable {
   /** The entries in their order. Of several with the same name, the last one counts, in the place of the first. */
   private Map<String, ZipEntry> names() { Map<String, ZipEntry> m = new LinkedHashMap<>(); for (int i = 0; i < begin.length; i++) { ZipEntry e = entry(i); m.put(e.getName(), e); } return m; }
   public Enumeration<? extends ZipEntry> entries() { open(); return Collections.enumeration(names().values()); }
-  public ZipEntry getEntry(String name) { open(); int i = find(name); return i < 0 ? null : entry(i); }
+  public ZipEntry getEntry(String name) { open(); int i = find(name); if (i < 0 && !name.endsWith("/")) i = find(name + "/"); return i < 0 ? null : entry(i); }
   /** META-INF/MANIFEST.MF, or null. Upper and lower case do not matter. */
   public byte[] manifest() throws IOException {
     String s = "META-INF/MANIFEST.MF";

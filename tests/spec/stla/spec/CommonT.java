@@ -17,12 +17,15 @@ public final class CommonT {
     if (a instanceof ModelValue || b instanceof ModelValue) return !strict || a instanceof ModelValue && b instanceof ModelValue;
     if (a instanceof IntValue) return b instanceof IntValue; if (a instanceof StringValue) return b instanceof StringValue; if (a instanceof BoolValue) return b instanceof BoolValue;
     int s = sort(a); if (s == 0 || s != sort(b)) return false;
+    // TLC compares two functions, tuples and records of different size by their size alone, whatever is in them: `<<>>` and `[a |-> 3]`, `(FALSE :> 2)` and `<<1, 2>>`. With a list of model values (`strict`) the code asks for more than TLC does, because there its members have to have one kind.
+    if (!strict && s == 2 && size(a) != size(b)) return true;
     if (s == 1) { if (a instanceof IntervalValue && b instanceof IntervalValue) return true; if (Shape.long_(a) || Shape.long_(b)) return false; return all(members(a), members(b), strict); }
     if (a instanceof RecordValue && b instanceof RecordValue) { RecordValue x = (RecordValue) a, y = (RecordValue) b; for (int i = 0; i < x.names.length; i++) for (int j = 0; j < y.names.length; j++) if (x.names[i].equals(y.names[j]) && !alike(x.values[i], y.values[j], strict)) return false; return true; }
     if (a instanceof RecordValue || b instanceof RecordValue) return false;
     if (a instanceof TupleValue && b instanceof TupleValue) { Value[] x = values(a), y = values(b); for (int i = 0; i < x.length && i < y.length; i++) if (!alike(x[i], y[i], strict)) return false; return true; }
     if (!all(values(a), values(b), strict)) return false; Value[] d = arguments(a), e = arguments(b); return d == null && e == null || (d == null ? numbers(e) : e == null ? numbers(d) : all(d, e, strict));
   }
+  private static int size(Value v) { return v instanceof RecordValue ? ((RecordValue) v).values.length : values(v).length; }
   private static boolean numbers(Value[] l) { for (Value v : l) if (!(v instanceof IntValue)) return false; return true; }
   private static Value[] members(Value v) { return v instanceof SetEnumValue ? ((SetEnumValue) v).elems.toArray() : ((IntervalValue) v).low > ((IntervalValue) v).high ? new Value[0] : new Value[] {IntValue.gen(((IntervalValue) v).low)}; }
   private static Value[] values(Value v) { return v instanceof TupleValue ? ((TupleValue) v).elems : ((FcnRcdValue) v).values; }

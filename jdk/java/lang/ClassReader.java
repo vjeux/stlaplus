@@ -156,8 +156,11 @@ final class ClassReader {
       case 16: o = new Type(utf(u2(p + 1)).replace('/', '.')); break;
       default: throw new ClassFormatError("constant " + file[p] + " in " + cls.name);
     }
-    return pool[i] = o;
+    put(pool, i, o);
+    return o;
   }
+  /** Puts an object where others find it without a lock: all that it has comes before. */
+  static void put(Object[] l, int i, Object o) { java.io.Raw.putObjectV(l, 3 + i, o); }
 
   // ---------------------------------------------------------------- annotations
 

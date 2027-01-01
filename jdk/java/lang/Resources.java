@@ -22,10 +22,10 @@ public final class Resources {
     return program;
   }
   public static URL home() { return url(program(), null); }
-  private static URL url(File f, String in) { try { String s = "file:" + address(f); return new URL(in == null ? s : "jar:" + s + "!/" + URL.quote(in)); } catch (MalformedURLException e) { throw new InternalError(e); } }
+  private static URL url(File f, String in) { try { String s = "file:" + address(f); return new URL(in == null ? s : "jar:" + s + "!/" + URI.encoded(in)); } catch (MalformedURLException e) { throw new InternalError(e); } }
 
   /** The path of a file in an address. */
-  private static String address(File f) { String p = f.getAbsolutePath(); if (Sys.windows()) { p = p.replace('\\', '/'); if (!p.startsWith("/")) p = "/" + p; } return URL.quote(p); }
+  private static String address(File f) { String p = f.getAbsolutePath(); if (Sys.windows()) { p = p.replace('\\', '/'); if (!p.startsWith("/")) p = "/" + p; } return URI.encoded(p); }
 
   /** An entry of the class path: a directory, or a file that has to be a jar. `at` is where it stands, also for the program, which may stand for a jar elsewhere. */
   private static final class Entry { final File file, at; final boolean dir; Entry(File file, File at, boolean dir) { this.file = file; this.at = at; this.dir = dir; } }
@@ -92,7 +92,7 @@ private static synchronized java.util.jar.Manifest manifest(File f, byte[] b) th
 static void check(URL u) throws IOException {
   int i = u.getProtocol().equals("jar") ? u.getFile().lastIndexOf("!/") : -1;
   if (i < 0) return;
-  File f = new File(URI.create(u.getFile().substring(5, i)).getPath());
+  File f = new File(URI.plain(u.getFile().substring(5, i)));
   check(f, jar(f));
 }
 private static void check(File f, ZipFile z) throws IOException {
@@ -122,16 +122,19 @@ private static void check(File f, ZipFile z) throws IOException {
   /** Classes are inside of the program, but have an address too. */
   private static boolean own(String name) { return has(name) || name.endsWith(".class") && name.indexOf('.') == name.length() - 6 && Class.program(name.substring(0, name.length() - 6).replace('/', '.')) != null; }
 
-  private static URL find(Entry e, String name) { return find(e.file, e.dir, name); }
-  private static URL find(File entry, boolean dir, String name) {
-    if (entry == program) return own(name) ? url(entry, name) : null;
-    if (dir) {
-      File f = new File(entry, name);
-      if (!f.exists()) return null;
-      try { return new URL(new URL("file:" + address(entry) + "/"), URL.quote(name)); } catch (MalformedURLException e) { return null; }
-    }
-    ZipFile z = jar(entry);
-    return z != null && z.getEntry(name) != null ? url(entry, name) : null;
+  private static URL find(Entry e, String name) {
+    if (e.file == program) return own(name) ? url(program, name) : null;
+    if (e.dir ? !new File(e.file, name).exists() : jar(e.file) == null || jar(e.file).getEntry(name) == null) return null;
+    return find(url(e.file, null), e.file, e.dir, name);
+  }
+  /** A file that is there, in the folder or the jar at this address: an address relative to that one. Java finds nothing if that is not below the folder, as for `../a`, or if it is none, as for `a:b`. */
+  private static URL find(URL at, File entry, boolean dir, String name) {
+    try {
+      if (!dir) return new URL(new URL("jar:" + at + "!/"), URI.encoded(name));
+      if (!at.getFile().endsWith("/")) at = new URL(at + "/"); URL u = new URL(at, URI.encoded(name)); if (!u.getFile().startsWith(new URL(at, ".").getFile())) return null;
+      // Links do not matter, but for names that go up.
+      return name.contains("..") && !new File(entry, name).getCanonicalPath().startsWith(entry.getCanonicalPath()) ? null : u;
+    } catch (IOException e) { return null; }
   }
   /** Whether there is such a file on the class path, except for those of the program itself. */
   static boolean outside(String name) { Entry e; for (int i = 0; (e = entry(i)) != null; i++) if (e.file != program && find(e, name) != null) return true; return false; }
@@ -141,8 +144,7 @@ private static void check(File f, ZipFile z) throws IOException {
     for (int i = 0; (e = entry(i)) != null; i++) {
       if (e.file == program) continue;
       if (e.dir) {
-        URL u = find(e, name);
-        if (u != null) try (InputStream in = u.openStream()) { return in.readAllBytes(); }
+        if (find(e, name) != null) try (InputStream in = new FileInputStream(new File(e.file, name))) { return in.readAllBytes(); }
         continue;
       }
       ZipFile z = jar(e.file);
@@ -166,14 +168,16 @@ private static void check(File f, ZipFile z) throws IOException {
     }
     return from == null ? null : r;
   }
-  /** A file in a directory or a jar. */
+  /** A file in the folder at this address, which then has a slash at its end, or in the jar. The address of the file is relative to that one, so what stands there in another way than here stays. */
   public static URL find(URL u, String name) {
-    if (!u.getProtocol().equals("file")) return null;
-    String f = URI.create(u.toString().substring(5)).getPath();
-    if (f == null) return null;
-    File x = new File(f);
-    return find(x, x.isDirectory(), name);
+    u = without(u); String s = u.getFile();
+    if (!u.getProtocol().equals("file") || !u.getHost().isEmpty() && !u.getHost().equalsIgnoreCase("localhost")) return null;
+    File f = new File(URI.plain(s)); boolean dir = s.endsWith("/"); if (dir ? !new File(f, name).exists() : jar(f) == null || jar(f).getEntry(name) == null) return null; if (dir) f = f.getAbsoluteFile();
+    return f.equals(program()) ? own(name) ? url(program(), name) : null : find(u, f, dir, name);
   }
+  static URL place(String name) { Entry e; for (int i = 0; (e = entry(i)) != null; i++) if (find(e, name) != null) try { return e.dir ? new URL(url(e.file, null) + "/") : url(e.file, null); } catch (MalformedURLException x) { return null; } return null; }
+  /** `jar:ADDRESS!/` as `ADDRESS`, any other one as it is. */
+  public static URL without(URL u) { String s = u.getFile(); try { return u.getProtocol().equals("jar") && s.endsWith("!/") ? new URL(s.substring(0, s.length() - 2)) : u; } catch (MalformedURLException e) { return u; } }
   public static URL url(String name) { Entry e; for (int i = 0; (e = entry(i)) != null; i++) { URL u = find(e, name); if (u != null) return u; } return null; }
   public static List<URL> urls(String name) { List<URL> l = new ArrayList<>(); Entry e; for (int i = 0; (e = entry(i)) != null; i++) { URL u = find(e, name); if (u != null) l.add(u); } return l; }
   /** What a file of the program holds, or null. */
@@ -185,15 +189,16 @@ private static void check(File f, ZipFile z) throws IOException {
   @Fx("gc") private static native byte[] tables(String name);
   public static InputStream open(String name) { URL u = url(name); try { return u == null ? null : u.openStream(); } catch (IOException e) { return null; } }
 
-  /** Opens `file:JAR!/NAME`. */
+  /** Opens `file:JAR!/NAME`. The first `!/` ends the name of the jar. */
   public static InputStream openInJar(String s) throws IOException {
-    int i = s.lastIndexOf("!/");
+    int i = s.indexOf("!/");
     if (i < 0 || !s.startsWith("file:")) throw new MalformedURLException("no !/ in spec");
-    File f = new File(URI.create(s.substring(5, i)).getPath());
-    String name = URI.create(s.substring(i + 2)).getPath();
+    if (i + 2 == s.length()) throw new IOException("no entry name specified");
+    File f = new File(URI.opened(s.substring(5, i)));
+    String name = URI.opened(s.substring(i + 2));
     if (f.equals(program())) { byte[] b = builtin(name); if (b != null) return new ByteArrayInputStream(b); } else {
       ZipFile z = jar(f);
-      if (z == null) throw new FileNotFoundException(f + " (No such file or directory)");
+      if (z == null) { if (!f.exists()) throw new java.nio.file.NoSuchFileException(f.getPath()); if (f.isDirectory()) throw new FileNotFoundException(f + " (Is a directory)"); z = new ZipFile(f); }
       if (z.getEntry(name) != null) return z.getInputStream(z.getEntry(name));
     }
     throw new FileNotFoundException("JAR entry " + name + " not found in " + f);

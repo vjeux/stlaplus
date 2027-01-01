@@ -330,7 +330,7 @@ public class OpApplNode extends ExprNode implements ExploreNode {
   /**
    * Sets the operands array that is returned by getArgs()
    */
-  public final void setArgs(ExprOrOpArgNode[] args) { this.operands = args; final tlc2.tool.impl.Expr e = this.expr; if (e != null) e.form = 0; }
+  public final void setArgs(ExprOrOpArgNode[] args) { this.operands = args; final tlc2.tool.impl.Expr e = this.expr; if (e != null) e.renew(); }
 
 	public final boolean argsContainOpArgNodes() {
 		for (ExprOrOpArgNode o : getArgs()) {

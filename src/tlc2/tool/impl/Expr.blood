@@ -11,7 +11,8 @@ namespace stla
 // `value`: that of a number, a string or a constant, also if it is the second part of x = "a". `held`: the symbol of a name; for all others, that of the first part if it is a name. `also`: that of the second part. So nobody has to look at the name itself if its value is there. `field`: for r.f, the field, as soon as it was there once in a record.
 // `one`, `two`, `three`, `all`: the parts. `known`: what belongs to a call, a LET, a row of numbers and the like.
 //
-// All of them are there before `form` says so, and `form` is volatile: with several workers, one of them can find out about an expression while another one uses it. If an expression has to be looked at once more, nobody takes away what the form before needs: see `SymbolNode.bind`.
+// All of them are there before `form` says so, and `way` comes last; both are volatile: with several workers, one of them can find out about an expression while another one uses it, and whoever sees `way` also sees the form and the parts that belong to it. From then on nothing of it changes any more, but for `place` and `far`, which only help. Another worker can be in the middle of this very expression, and has seen its form already:
+// from 1.45.0 to 1.50.0 a worker could set `form` back to 0 in the middle of the search, and P \/ Q was taken for P \in Q (`found/BodyLookedAtAnew`). So if something about a name changes, each node gets a new one of these (`again`), and the old ones stay as they are for whoever has them.
 // class tlc2.tool.impl.Expr extends tlc2.tool.impl.Known
 @derive(Copy, Eq) pub struct Expr { pub r: u32 }
 pub const Expr.null: Expr = Expr { r: 0 }
@@ -22,10 +23,10 @@ pub const Expr.null: Expr = Expr { r: 0 }
 pub const Expr.NOWHERE: i32 = 2147483647
 @inline(always) @overflow(wrap) pub fn Expr.form_(this: Expr, vm: VM) -> i8 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.SeqCst).to_i8() }
 @inline(always) @overflow(wrap) pub fn Expr.form_set(this: Expr, v: i8, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.to_i32().to_u32(), std.sync.Ordering.SeqCst) }
-@inline(always) @overflow(wrap) pub fn Expr.sort_(this: Expr, vm: VM) -> i8 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i8() }
-@inline(always) @overflow(wrap) pub fn Expr.sort_set(this: Expr, v: i8, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.to_i32().to_u32(), std.sync.Ordering.Relaxed) }
-@inline(always) @overflow(wrap) pub fn Expr.way_(this: Expr, vm: VM) -> i8 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i8() }
-@inline(always) @overflow(wrap) pub fn Expr.way_set(this: Expr, v: i8, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.to_i32().to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Expr.way_(this: Expr, vm: VM) -> i8 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.SeqCst).to_i8() }
+@inline(always) @overflow(wrap) pub fn Expr.way_set(this: Expr, v: i8, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.to_i32().to_u32(), std.sync.Ordering.SeqCst) }
+@inline(always) @overflow(wrap) pub fn Expr.sort_(this: Expr, vm: VM) -> i8 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i8() }
+@inline(always) @overflow(wrap) pub fn Expr.sort_set(this: Expr, v: i8, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.to_i32().to_u32(), std.sync.Ordering.Relaxed) }
 @inline(always) @overflow(wrap) pub fn Expr.far_(this: Expr, vm: VM) -> i8 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed).to_i8() }
 @inline(always) @overflow(wrap) pub fn Expr.far_set(this: Expr, v: i8, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.to_i32().to_u32(), std.sync.Ordering.Relaxed) }
 @inline(always) @overflow(wrap) pub fn Expr.place_(this: Expr, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed).to_i32() }
@@ -58,14 +59,22 @@ pub fn Expr.all__put(this: Expr, v: Arr, vm: VM, mut th: Th) needs { Os } fails 
 @inline(always) pub fn Expr.all__set(this: Expr, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 15].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
 @inline(always) pub fn Expr.node_(this: Expr, vm: VM) -> SemanticNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; SemanticNode { r: m[this.r.to_u64() + 16].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn Expr.node_set(this: Expr, v: SemanticNode, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 16].store(v.r, std.sync.Ordering.Relaxed) }
-@inline(always) pub fn Expr.NONE_(vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[3220].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn Expr.NONE_set(v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3220].store(v.r, std.sync.Ordering.Relaxed) }
-@inline(always) pub fn Expr.row_(vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[3221].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn Expr.row_set(v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3221].store(v.r, std.sync.Ordering.Relaxed) }
-@inline(always) @overflow(wrap) pub fn Expr.next_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3222].load(std.sync.Ordering.Relaxed).to_i32() }
-@inline(always) @overflow(wrap) pub fn Expr.next_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3222].store(v.to_u32(), std.sync.Ordering.Relaxed) }
-@inline(always) pub fn Expr.rows_(vm: VM) -> List_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; List_java { r: m[3223].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn Expr.rows_set(v: List_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3223].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Expr.NONE_(vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[3221].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Expr.NONE_set(v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3221].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Expr.row_(vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Arr { r: m[3222].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Expr.row_set(v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3222].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Expr.next_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3223].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Expr.next_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3223].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Expr.rows_(vm: VM) -> List_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; List_java { r: m[3224].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Expr.rows_set(v: List_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3224].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Expr.turn_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3225].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Expr.turn_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3225].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Expr.TEST_(vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Str { r: m[3226].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Expr.TEST_set(v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3226].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Expr.CHECK_(vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3227].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Expr.CHECK_set(v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3227].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Expr.FIRST_(vm: VM) -> Thread { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Thread { r: m[3228].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Expr.FIRST_set(v: Thread, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[3228].store(v.r, std.sync.Ordering.Relaxed) }
 
 // For `place`, and those in `Forms.Path`: no record has so many fields, so nobody finds one there, and nobody writes down another place.
 /// This is r.f, for the field `f`. Whoever finds that out says so here: the place comes first, because `field` tells the other workers that it is there.
@@ -95,9 +104,10 @@ pub fn Expr.new(vm: VM, mut th: Th) -> Expr needs { Os } fails { Ex } {
 
 // No parts.
 // All rows, for `again`.
-/// All expressions have to be looked at once more. Whoever asks holds the lock of `SymbolNode`.
+/// All expressions have to be looked at once more: each node gets a new one of these as soon as somebody comes to it. Nobody writes into the old ones. What they say still holds for whoever is in the middle of one of them: his context was there before. Whoever asks holds the lock of `SymbolNode`.
 @overflow(wrap)
 pub fn Expr.again(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Expr.turn_set(Expr.turn_(vm) + 1, vm)
     {
         let sf = th.enter(2, 2, vm)?
         let i_: Iterator = Iterable.iterator_v(Iterable { r: Expr.rows_(vm).r }.nn(0x761925a)?, vm, mut th)?.keep(sf, 0, vm)
@@ -111,12 +121,64 @@ pub fn Expr.again(vm: VM, mut th: Th) needs { Os } fails { Ex } {
                 while i_ < len_ {
                     th.poll(vm)
                     let e: Expr = Expr { r: arr_.at(i_, 0x945da69, vm)? }
-                    e.nn(0x671009d)?.form_set(0, vm)
+                    if (e.nn(0x34350fe)?.node_(vm).r != 0) && (e.nn(0x34350fe)?.node_(vm).nn(0x74f540c)?.expr_(vm).r == e.r) {
+                        e.nn(0x34350fe)?.node_(vm).nn(0xa71f485)?.expr_set(Expr.null, vm)
+                    }
                     i_ = i_ + 1
                 }
             }
         }
         th.sp = sf
+    }
+    Collection.clear_v(Collection { r: Expr.rows_(vm).r }.nn(0xc60373a)?, vm, mut th)?
+    Expr.row_set(Expr.NONE_(vm), vm)
+    Expr.next_set(0, vm)
+    return ()
+}
+
+// How often that has happened. Who is just finding out about an expression begins once more then: it can have old ones as its parts, and these can count on the name that is no longer free.
+// For tests, `-Dstla.nodes=check`: nobody but the thread in which everything begins asks for `renew`. Else the program ends at once with the exit code 99, whoever would catch an exception. Without it, a mistake there showed once in thousands of runs. With `-Dstla.nodes=shake` a thread says `again` all the time besides: whoever is in the middle of something
+// must not notice that.
+/// This one has to be looked at once more: its node has got a value of TLC's, or other parts, or a name in it has got a value. All of that happens while the tool is made, in one thread, and before anybody else has it. Then those around it see it, too, because they have this very object. If another thread asks, somebody can be in the middle of it: then
+/// all nodes get new ones.
+pub fn Expr.renew(this: Expr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if this.form_(vm) == 0 {
+        return ()
+    }
+    if Thread.currentThread(vm, mut th).r == Expr.FIRST_(vm).r {
+        this.form_set(0, vm)
+        return ()
+    }
+    if Expr.CHECK_(vm) {
+        let sf = th.enter(5, 5, vm)?
+        { let t1: PrintStream = System.out_(System.on(vm, mut th)?).keep(sf, 4, vm); let t2: Str = cat4(S_A_NODE_IS_MADE_NEW_WHILE_OTHERS_CAN_US, Str.valueOf_Object(Object { r: SemanticNode.getLocation(this.node_(vm).nn(0x397a4f5)?, vm, mut th)?.r }.keep(sf, 0, vm), Str.on(vm, mut th)?, mut th)?.keep(sf, 2, vm), S_by__8676, Thread.getName(Thread.currentThread(vm, mut th).nn(0xcdbe50d)?, vm).keep(sf, 1, vm), vm, mut th)?.keep(sf, 3, vm); PrintStream.println_Str_v(t1.nn(0xc3cfcc8)?, t2, vm, mut th)? }
+        PrintStream.flush_v(System.out_(System.on(vm, mut th)?).keep(sf, 0, vm).nn(0xa8e8d2d)?, vm, mut th)?
+        Runtime.halt_v(Runtime.getRuntime(Runtime.on(vm, mut th)?).nn(0x6dc227d)?, 99, vm, mut th)?
+        th.sp = sf
+    }
+    let mm1: Object = Object { r: classOf(C_SymbolNode).r }
+    mm1.enter(vm, mut th)?
+    let base1: u32 = th.sp
+    try {
+        {
+            Expr.again(vm, mut th)?
+        }
+    } catch { ee3 => {
+        th.sp = base1
+        let sf = th.begin(1, vm)
+        vm.st(sf, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
+    return ()
+}
+
+/// A tool has written something down at the node (`SemanticNode.setToolObject`). A number and a string have their value there, and `Once` has its mark, so this one has to be looked at once more. TLCEval and TLCCache also keep there what they have worked out, and that in the middle of the search. But only they ask for it, and their argument is the
+/// same expression as before.
+@inline(always) pub fn Expr.written(this: Expr, tool: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if ((tool == Once.ID_(Once.on(vm, mut th)?)) || NumeralNode.is(this.node_(vm).r, vm)) || StringNode.is(this.node_(vm).r, vm) {
+        Expr.renew(this, vm, mut th)?
     }
     return ()
 }
@@ -193,18 +255,76 @@ pub fn Expr.of_SemanticNodes(l: Arr, vm: VM, mut th: Th) -> Arr needs { Os } fai
     return SemanticNode.toString_v(this.node_(vm).nn(0xcdcbae2)?, vm, mut th)?
 }
 
+@overflow(wrap)
+pub fn Expr.lambda_static_0(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    while true {
+        th.poll(vm)
+        let mm1: Object = Object { r: classOf(C_SymbolNode).r }
+        mm1.enter(vm, mut th)?
+        try {
+            {
+                Expr.again(vm, mut th)?
+            }
+        } catch { ee3 => {
+            th.sp = sf + 1
+            vm.drop(sf, sf + 1)
+            vm.st(sf, ee3.ref())
+            mm1.exit(vm, mut th)
+            fail ee3
+        } }
+        mm1.exit(vm, mut th)
+        {
+            let t0_: i64 = System.nanoTime(System.on(vm, mut th)?, mut th)
+            while (System.nanoTime(System.on(vm, mut th)?, mut th) - t0_) < 50000i64 {
+                Thread.yield(vm, mut th)?
+            }
+        }
+    }
+    th.sp = sf
+}
+
 // Static initializers
 pub fn Expr.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     Expr.NONE_set(Arr.new(0, C_Expr, vm, mut th)?, vm)
-    Expr.row_set(Arr.new(0, C_Expr, vm, mut th)?, vm)
+    Expr.row_set(Expr.NONE_(vm), vm)
     Expr.rows_set(List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }, vm)
+    Expr.TEST_set(System.getProperty_Str_Str(S_stla_nodes, S__0000, System.on(vm, mut th)?, mut th)?, vm)
+    Expr.CHECK_set(Str.equals(Expr.TEST_(vm).nn(0xe693f35)?, Object { r: S_check.r }, vm, mut th)? || Str.equals(Expr.TEST_(vm).nn(0xe693f35)?, Object { r: S_shake.r }, vm, mut th)?, vm)
+    Expr.FIRST_set(Thread.currentThread(vm, mut th), vm)
+    {
+        if (Str.equals(Expr.TEST_(vm).nn(0xe693f35)?, Object { r: S_shake.r }, vm, mut th)?) {
+            let sf = th.enter(1, 1, vm)?
+            let t: Thread = Thread.new_Runnable_Str(Runnable { r: Expr_L1.new(vm, mut th)?.r }.keep(sf, 0, vm), S_stla_nodes_shake, vm, mut th)?
+            Thread.setDaemon(t.nn(0xea7a764)?, true, vm, mut th)?
+            Thread.start__v(t.keep(sf, 0, vm).nn(0xd7be53f)?, vm, mut th)?
+            th.sp = sf
+        }
+    }
     return ()
 }
-@inline(always) pub fn Expr.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(3219) { return vm }; Expr.start(vm, mut th)?; vm }
+@inline(always) pub fn Expr.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(3220) { return vm }; Expr.start(vm, mut th)?; vm }
 @cold pub fn Expr.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if !initBegin(3219, C_Expr, vm, mut th)? { return () }
+    if !initBegin(3220, C_Expr, vm, mut th)? { return () }
     try {
         Expr.clinit(vm, mut th)?
-    } catch { e => { fail initFailed(3219, C_Expr, e, vm, mut th) } }
-    initEnd(3219, vm)
+    } catch { e => { fail initFailed(3220, C_Expr, e, vm, mut th) } }
+    initEnd(3220, vm)
+}
+
+// java.lang.Runnable for tlc2.tool.impl.Expr.lambda$static$0()V
+@derive(Copy, Eq) pub struct Expr_L1 { pub r: u32 }
+pub const Expr_L1.null: Expr_L1 = Expr_L1 { r: 0 }
+@inline(always) pub fn Expr_L1.nn(this: Expr_L1, site: u64) -> Expr_L1 fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn Expr_L1.keep(this: Expr_L1, sf: u32, k: u64, vm: VM) -> Expr_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Expr_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Expr_L1 }
+@inline(always) pub fn Expr_L1.cast(o: u32, vm: VM) -> Expr_L1 fails { Ex } { if o != 0 && !Expr_L1.is(o, vm) { fail badCast(o, C_Expr_L1, vm) }; Expr_L1 { r: o } }
+pub fn Expr_L1.new(vm: VM, mut th: Th) -> Expr_L1 needs { Os } fails { Ex } {
+    let this = Expr_L1 { r: alloc(C_Expr_L1, 1, vm, mut th)? }
+    published()
+    return this
+}
+pub fn Expr_L1.run(this: Expr_L1, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Expr.lambda_static_0(Expr.on(vm, mut th)?, mut th)?
+    return ()
 }

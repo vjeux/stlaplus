@@ -6,6 +6,7 @@ import tlc2.tool.*;
 import tlc2.tool.coverage.CostModel;
 import tlc2.util.Context;
 import tlc2.value.impl.*;
+import util.UniqueString;
 
 /**
  * What TLC's evaluator does for the use of a name and for the call of a definition, without the parts that come to the same each time. `spec/WHY.md`, "Names and calls", says why nobody can notice any of it.
@@ -90,8 +91,7 @@ final class Calls implements ToolGlobals {
   /** r.f and r.f.g, where the value of r is there and has that field. Nothing can fail then, and nothing is printed. */
   private static Value field(final Tool t, final OpApplNode a, final Context c, final Moment m) {
     final ExprOrOpArgNode[] l = a.args(); if (!(l[0] instanceof OpApplNode)) return null; final OpApplNode b = (OpApplNode) l[0]; final int k = code(b.getOperator());
-    final Object r = k == OPCODE_rs ? field(t, b, c, m) : k == 0 && b.args().length == 0 ? there(t, b.getOperator(), c, m) : null; if (!(r instanceof RecordValue) || Expr.of(a).field == null) return null;
-    return ((RecordValue) r).select(Expr.of(a).field, Expr.of(a));
+    final Object r = k == OPCODE_rs ? field(t, b, c, m) : k == 0 && b.args().length == 0 ? there(t, b.getOperator(), c, m) : null; if (!(r instanceof RecordValue)) return null; final Expr e = Expr.of(a); final UniqueString f = e.field; return f == null ? null : ((RecordValue) r).select(f, e);
   }
 
   /** How a call treats an argument: it is worked out when somebody asks for it, before the call, or before the call and as a function that is only applied (`EvalControl.KeepLazy`). */

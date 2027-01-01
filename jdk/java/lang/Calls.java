@@ -7,6 +7,8 @@ import java.util.*;
 
 /** Calls that the {@link Interpreter} makes to anything but bytecode: compiled methods, lambdas, proxies, `invokedynamic`. */
 final class Calls {
+  private static final Object LOCK = new Object();
+
   // ---------------------------------------------------------------- places and objects
 
   /** The values at some places as objects. */
@@ -120,23 +122,31 @@ final class Calls {
 
   // ---------------------------------------------------------------- reflection
 
-  // Members of classes that the user brings have numbers below -1.
-  private static final List<Object> MEMBERS = new ArrayList<>();
+  // Members of classes that the user brings have numbers below -1. Whoever calls one looks here without a lock, as Java does without one: see `member`.
+  private static volatile Object[] members = new Object[64];
+  private static int count;
   static int number(Object member) {
     Meth m = member instanceof Meth ? (Meth) member : null;
     Fld v = m == null ? (Fld) member : null;
-    synchronized (MEMBERS) {
+    synchronized (LOCK) {
       int n = m != null ? m.number : v.number;
       if (n != -1) return n;
-      MEMBERS.add(member);
-      n = -1 - MEMBERS.size();
+      if (count == members.length) members = Arrays.copyOf(members, 2 * count);
+      ClassReader.put(members, count++, member);
+      n = -1 - count;
       if (m != null) m.number = n; else v.number = n;
       return n;
     }
   }
+  /** Another thread can have put it there just now: then this one may still see the table from before, or nothing at this place. */
+  private static Object member(int i) {
+    Object[] l = members;
+    Object x = i < l.length ? l[i] : null;
+    if (x == null) synchronized (LOCK) { x = members[i]; }
+    return x;
+  }
   static Object reflect(int number, Object self, Object[] args) {
-    Object x;
-    synchronized (MEMBERS) { x = MEMBERS.get(-2 - number); }
+    Object x = member(-2 - number);
     if (x instanceof Fld) {
       Fld v = (Fld) x;
       Object[] r = {args == null ? null : args[0], null};
@@ -224,7 +234,7 @@ final class Calls {
   private static int proxies;
   static Class<?> proxy(ClassLoader loader, Class<?>[] ifs) {
     int n;
-    synchronized (MEMBERS) { n = proxies++; }
+    synchronized (LOCK) { n = proxies++; }
     UserClass c = new UserClass(loader == null ? ClassLoader.getSystemClassLoader() : loader, "jdk.proxy1.$Proxy" + n);
     c.sup = Proxy.class;
     c.ifs = ifs;
@@ -251,7 +261,7 @@ final class Calls {
   /** One place in the code that makes lambdas. */
   static final class Lambda {
     Class<?> made;
-    Object single;         // the object if nothing is captured
+    volatile Object single; // the object if nothing is captured
     String captured;       // kinds of the captured values
     ClassReader.Handle to;
     Class<?>[] casts;      // what the parameters have to be, null for anything
@@ -297,8 +307,8 @@ final class Calls {
   }
 
   private static Object lambda(ClassReader k, int at, ClassReader.Bootstrap b, String name, String desc, String captured, boolean alt, Object[] args) {
-    Lambda l;
-    synchronized (k) {
+    Lambda l = (Lambda) k.pool[at];
+    if (l == null) synchronized (k) {
       l = (Lambda) k.pool[at];
       if (l == null) {
         l = new Lambda();
@@ -329,15 +339,14 @@ final class Calls {
         c.ready();
         l.ret = m.ret;
         l.made = c.self;
-        k.pool[at] = l;
+        if (args.length == 0) l.single = make(l, args);
+        ClassReader.put(k.pool, at, l);
       }
-      if (l.single != null) return l.single;
     }
-    Object o = Raw.allocate(l.made);
-    Raw.putObject(o, 1, args);
-    if (args.length == 0) l.single = o;
-    return o;
+    Object o = l.single;
+    return o != null ? o : make(l, args);
   }
+  private static Object make(Lambda l, Object[] args) { Object o = Raw.allocate(l.made); Raw.putObject(o, 1, args); return o; }
 
   private static String text(Object o) { String s = o == null ? null : o.toString(); return s == null ? "null" : s; }
   /** The recipe has \1 for each argument, \2 for each constant, and text. */

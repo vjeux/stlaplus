@@ -51,10 +51,10 @@ final class Operators {
     if (k <= LEN) return IntValue.gen(number(t, e, k, c, m));
     final Expr[] l = e.all;
     if (k == RANGE) {
-      Value a = null, b = null; int x = 0, y = 0; boolean good = true; final Expr p = e.one, q = e.two; final int i = of(p), j = of(q);
-      if (p.form == Forms.NUMBER) x = p.place; else if (i != 0) { t.tick(); x = number(t, p, i, c, m); } else { a = t.one(e, c, m); if (a instanceof IntValue) x = ((IntValue) a).val; else good = false; }
-      if (e.value != null) y = e.place; else if (j != 0) { t.tick(); y = number(t, q, j, c, m); } else { b = t.two(e, c, m); if (b instanceof IntValue) y = ((IntValue) b).val; else good = false; }
-      return good ? new IntervalValue(x, y) : call(t, e, c, m, i != 0 || p.form == Forms.NUMBER ? IntValue.gen(x) : a, j != 0 || e.value != null ? IntValue.gen(y) : b);
+      Value a = null, b = null; int x = 0, y = 0; boolean good = true; final Expr p = e.one, q = e.two; final boolean n = p.form == Forms.NUMBER, two = e.value != null; final int i = of(p), j = of(q);
+      if (n) x = p.place; else if (i != 0) { t.tick(); x = number(t, p, i, c, m); } else { a = t.one(e, c, m); if (a instanceof IntValue) x = ((IntValue) a).val; else good = false; }
+      if (two) y = e.place; else if (j != 0) { t.tick(); y = number(t, q, j, c, m); } else { b = t.two(e, c, m); if (b instanceof IntValue) y = ((IntValue) b).val; else good = false; }
+      return good ? new IntervalValue(x, y) : call(t, e, c, m, i != 0 || n ? IntValue.gen(x) : a, j != 0 || two ? IntValue.gen(y) : b);
     }
     final Value a = t.one(e, c, m);
     if (l.length == 1) {
@@ -86,11 +86,11 @@ final class Operators {
   @Here static int ordered(final int k, final int x, final int y) { return (k == LT ? x < y : k == LE ? x <= y : k == GT ? x > y : x >= y) ? 1 : 0; }
   /** x < y and so on: whether it is TRUE. If one of them is no number, Java's method fails. */
   @Apart static boolean order(final Tool t, final Expr e, final int k, final Context c, final Moment m) {
-    Value a = null, b = null; int x = 0, y = 0; boolean good = true; final Expr p = e.one, q = e.two; final int i = of(p), j = of(q);
-    if (p.form == Forms.NUMBER) x = p.place; else if (i != 0) { t.tick(); x = number(t, p, i, c, m); } else { a = t.one(e, c, m); if (a instanceof IntValue) x = ((IntValue) a).val; else good = false; }
-    if (e.value != null) y = e.place; else if (j != 0) { t.tick(); y = number(t, q, j, c, m); } else { b = t.two(e, c, m); if (b instanceof IntValue) y = ((IntValue) b).val; else good = false; }
+    Value a = null, b = null; int x = 0, y = 0; boolean good = true; final Expr p = e.one, q = e.two; final boolean n = p.form == Forms.NUMBER, two = e.value != null; final int i = of(p), j = of(q);
+    if (n) x = p.place; else if (i != 0) { t.tick(); x = number(t, p, i, c, m); } else { a = t.one(e, c, m); if (a instanceof IntValue) x = ((IntValue) a).val; else good = false; }
+    if (two) y = e.place; else if (j != 0) { t.tick(); y = number(t, q, j, c, m); } else { b = t.two(e, c, m); if (b instanceof IntValue) y = ((IntValue) b).val; else good = false; }
     if (good) return k == LT ? x < y : k == LE ? x <= y : k == GT ? x > y : x >= y;
-    return ((BoolValue) call(t, e, c, m, i != 0 || p.form == Forms.NUMBER ? IntValue.gen(x) : a, j != 0 || e.value != null ? IntValue.gen(y) : b)).val;
+    return ((BoolValue) call(t, e, c, m, i != 0 || n ? IntValue.gen(x) : a, j != 0 || two ? IntValue.gen(y) : b)).val;
   }
 
   /**

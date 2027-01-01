@@ -42,14 +42,14 @@ public abstract class SymbolNode extends LevelNode {
   /** sTLA+: the expressions of which `tlc2.tool.impl.Forms` has found out something that only holds as long as no context has this name. */
   private java.util.ArrayList<tlc2.tool.impl.Expr> counting;
   /**
-   * sTLA+: a context has it from now on. If somebody has counted on the opposite, all expressions are looked at again: what is known about one of them also goes into those that it is a part of. Whoever is working out one of them at this moment has a context without the name, so what they know still holds for them.
+   * sTLA+: a context has it from now on. If somebody has counted on the opposite, all expressions are looked at again: what is known about one of them also goes into those that it is a part of. Whoever is working out one of them at this moment has a context without the name, so what they know still holds for them, and nobody changes it (`Expr.again`).
    * That is rare: what an instance puts something in place of is `bound` as soon as the parser has read the instance (`Subst`), and the names of arguments, loops and LETs before anybody looks at an expression with them. A definition that gets a value for a POSTCONDITION is what's left.
    */
   public final void bind() { synchronized (SymbolNode.class) { bound = true; if (counting != null) { counting = null; tlc2.tool.impl.Expr.again(); } } }
   /** sTLA+: whether no context has had it. If so, `e` is told as soon as that changes. Whoever asks holds the lock of `SymbolNode` until `e` has its form: else `bind` could come in between. */
   public final boolean unbound(final tlc2.tool.impl.Expr e) { if (bound) return false; if (counting == null) counting = new java.util.ArrayList<>(); counting.add(e); return true; }
   /** sTLA+: all who counted on something about this name have to look again. */
-  public final void again() { synchronized (SymbolNode.class) { if (counting != null) for (final tlc2.tool.impl.Expr e : counting) e.form = 0; counting = null; } }
+  public final void again() { synchronized (SymbolNode.class) { if (counting != null) for (final tlc2.tool.impl.Expr e : counting) e.renew(); counting = null; } }
   /** sTLA+: it has a value from now on. */
   public final void valued() { synchronized (SymbolNode.class) { this.stands = null; this.again(); } }
   /** sTLA+: 1 if this is a definition of a module that needs no name of whoever uses it. See `Tool.scope`. */

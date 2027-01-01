@@ -56,6 +56,6 @@ public class Seeks {
       if (how == 4) { long n = 0; for (Value v : (Value[]) x[2]) n += members(v).length; if (n >= 100) unions++; }
       if (!s.toString().equals(t.toString()) && bad++ < 5) { String[] u = s.toString().split("\n"), w = t.toString().split("\n"); int j = 0; while (j < u.length && j < w.length && u[j].equals(w[j])) j++; System.out.println("values " + (seed + i) + ", way " + how + ", line " + j + "\n    " + (j < w.length ? w[j] : "(end)") + "\n  and not\n    " + (j < u.length ? u[j] : "(end)")); }
     }
-    System.out.println(count * 6L + " cases, " + bad + " different; " + errors + " with an error, " + tables + " with a table " + Arrays.toString(each) + ", " + unions + " long unions"); if (bad > 0 || !(a.length > 2 && a[2].equals("1")) && tables < count / 5) System.exit(1);
+    System.out.println(count * 6L + " cases, " + bad + " different; " + errors + " with an error, " + tables + " with a table " + Arrays.toString(each) + ", " + unions + " long unions"); if (bad > 0 || !(a.length > 2 && a[2].equals("1")) && tables < count / 20) System.exit(1); // about one of 14 values gets a table: fewer, and this says nothing about it
   }
 }

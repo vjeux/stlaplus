@@ -84,8 +84,8 @@ final class UserClass {
   /** Null for lambdas and proxies. */
   ClassReader file;
   /** Methods by name and types that an object of this class has. */
-  private final Map<String, Meth> found = new HashMap<>();
-  private Meth[] bySelector = {};
+  private final Map<String, Meth> found = new java.util.concurrent.ConcurrentHashMap<>();
+  private volatile Meth[] bySelector = {};
   /** Static fields: references, and the bits of all others. */
   Object[] values = {};
   long[] prims = {};
@@ -240,11 +240,9 @@ final class UserClass {
 
   /** The method that an object of this class runs for a call. */
   Meth find(String key) {
-    synchronized (found) {
-      Meth m = found.get(key);
-      if (m == null) found.put(key, m = search(key));
-      return m;
-    }
+    Meth m = found.get(key);
+    if (m == null) found.put(key, m = search(key));
+    return m;
   }
   private Meth search(String key) {
     for (Class<?> k = self; k != null; k = k.getSuperclass()) {

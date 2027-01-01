@@ -41,15 +41,24 @@ public final class URI implements Comparable<URI>, java.io.Serializable {
     }
     return b.toString();
   }
-  /** What stands in the path of a file's address as it is: all that can be seen, but for these. */
-  private static final long[] FILES = {~0L << 33 & ~(1L << '"' | 1L << '%' | 1L << '<' | 1L << '>' | 1L << '?' | 1L << '#'), ~0L >>> 1 & ~(1L << '[' | 1L << ']' | 1L << '^' | 1L << '`' | 1L << '{' | 1L << '|' | 1L << '}' | 1L << '\\')};
-  /** The path of a file for an address: each byte that may not stand there as `%` and two digits. */
-  static String file(String s) {
+  /** What stays as it is in an address that a class loader makes. */
+  private static final long[] FILES = bits(ALNUM + "-_.!~*'():@&+$,/");
+  /** A path as a class loader writes it into an address: with small letters, and with two or three bytes for each `char`, also for the halves of a pair. `File` and `Path` do it in another way. */
+  public static String encoded(String s) {
     int k = 0; while (k < s.length() && in(s.charAt(k), FILES)) k++; if (k == s.length()) return s;
     StringBuilder b = new StringBuilder(s.length() + 16).append(s, 0, k);
-    for (byte x : s.substring(k).getBytes(StandardCharsets.UTF_8)) if (x >= 0 && in((char) x, FILES)) b.append((char) x); else b.append('%').append("0123456789ABCDEF".charAt(x >> 4 & 15)).append("0123456789ABCDEF".charAt(x & 15));
+    for (int i = k; i < s.length(); i++) {
+      char c = s.charAt(i); if (in(c, FILES)) { b.append(c); continue; }
+      if (c < 0x80) hex(b, c); else { if (c < 0x800) hex(b, 0xc0 | c >> 6); else { hex(b, 0xe0 | c >> 12); hex(b, 0x80 | c >> 6 & 63); } hex(b, 0x80 | c & 63); }
+    }
     return b.toString();
   }
+  /** The path that an address stands for, for whoever opens it: what is wrong in it is an error, where `plain` goes on. */
+  public static String opened(String s) {
+    for (int i = s.indexOf('%'); i >= 0; i = s.indexOf('%', i + 3)) if (i + 2 >= s.length() || !in(s.charAt(i + 1), HEXES) || !in(s.charAt(i + 2), HEXES)) throw new IllegalArgumentException("Malformed escape pair: " + s);
+    String r = plain(s); if (r.indexOf('\ufffd') >= 0 && s.indexOf('\ufffd') < 0 && !s.toLowerCase(java.util.Locale.ROOT).contains("%ef%bf%bd")) throw new IllegalArgumentException("Error decoding percent encoded characters"); return r;
+  }
+  private static void hex(StringBuilder b, int x) { b.append('%').append("0123456789abcdef".charAt(x >> 4)).append("0123456789abcdef".charAt(x & 15)); }
   private static void escape(StringBuilder b, String s) { for (byte x : s.getBytes(StandardCharsets.UTF_8)) b.append('%').append("0123456789ABCDEF".charAt(x >> 4 & 15)).append("0123456789ABCDEF".charAt(x & 15)); }
 
   private static final class Parser {
@@ -221,7 +230,7 @@ public final class URI implements Comparable<URI>, java.io.Serializable {
   // ---------------------------------------------------------------- parts
 
   /** Without escapes. Bytes that are no UTF-8 become U+FFFD. */
-  static String plain(String s) { return plain(s, false); }
+  public static String plain(String s) { return plain(s, false); }
   /** `brackets`: text in brackets stays as it is, for the scope of an address. */
   private static String plain(String s, boolean brackets) {
     if (s == null || s.indexOf('%') < 0) return s;

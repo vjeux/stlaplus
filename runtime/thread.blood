@@ -39,12 +39,12 @@ pub const W_CALLED: u32 = 4
 pub const W_STOPPED: u32 = 5
 
 // The upper half of an object's first word is its monitor: owner, how often it entered again, whether others wait. One bit between the first two is not a part of it, see `OLD_BITS`.
-pub const M_ALL: u32 = 0xfbff8000
-pub const M_OWNER: u32 = 0x03ff8000
+pub const M_ALL: u32 = M_OWNER | M_AGAIN | M_WAITERS
+pub const M_OWNER: u32 = 0x7ff << M_AT
 /// Where the owner's number begins.
-pub const M_AT: u32 = 15
-pub const M_AGAIN: u32 = 0x78000000
-pub const M_ONE: u32 = 0x08000000
+pub const M_AT: u32 = CLASS_BITS + 1
+pub const M_AGAIN: u32 = M_WAITERS - M_ONE
+pub const M_ONE: u32 = 1 << (CLASS_BITS + 13)
 pub const M_WAITERS: u32 = 0x80000000
 
 pub struct Park {
@@ -54,8 +54,10 @@ pub struct Park {
     pub heads: Vec<std.sync.Atomic<u32>>
     pub tails: Vec<std.sync.Atomic<u32>>
     pub locks: Vec<std.sync.Atomic<u32>>
-    /// Monitors that one thread entered more than 15 times.
+    /// Monitors that one thread entered more than 15 times, or 7: see `CLASS_BITS`.
     pub deep: Vec<std.sync.Atomic<u32>>
+    /// For each queue an object whose monitor somebody was woken for who has not taken it yet, or 0: until then nobody else is woken for it.
+    pub coming: Vec<std.sync.Atomic<u32>>
 }
 /// Nobody ever opens this gate: for short waits.
 pub const GATE_NEVER: u32 = THREADS
@@ -68,6 +70,7 @@ pub fn Park.new() -> Park {
         tails: Vec.zeroed_atomic_u32(64)
         locks: Vec.zeroed_atomic_u32(1024)
         deep: Vec.zeroed_atomic_u32(512)
+        coming: Vec.zeroed_atomic_u32(1024)
     }
 }
 
@@ -145,10 +148,16 @@ fn VM.open(vm: VM, id: u32) needs { Os } { vm.release(id) }
 @inline(always) @overflow(wrap) pub fn Object.enter(this: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if this.r == 0 { fail npe() }
     let h = vm.ld(this.r)
-    if (h & M_ALL) != 0 || !vm.cas(this.r, h, h | (th.id << M_AT)) { th.enterSlow(this.r, vm) }
+    // Also if others wait: whoever comes by takes it.
+    if (h & M_OWNER) != 0 || !vm.cas(this.r, h, h | (th.id << M_AT)) { th.enterSlow(this.r, vm) }
 }
+/// Where a monitor is taken: whoever was woken for it says that he has it, or that he waits again. Then the next one can be woken.
+@inline(always) fn VM.arrived(vm: VM, o: u32, called: bool) { if called && seqAt(vm.park.coming, bucket(o) << 4) == o { seqSet(vm.park.coming, bucket(o) << 4, 0) } }
+/// The slow way to a monitor: tries for a moment, and then waits in the queue. Who is woken has to take it like all others, and somebody can be faster. A thread that runs does without the system, so many threads that ask for the same monitor all the time get on as long as few of them are woken.
+/// Each step that others can see is in tests/Monitor.tla, which also says that nobody waits for ever.
 @overflow(wrap) fn Th.enterSlow(mut th: Th, o: u32, vm: VM) needs { Os } {
     let spins: u32 = 0
+    let called = false
     loop {
         let h = vm.ldv(o)
         let owner = h & M_OWNER
@@ -157,11 +166,14 @@ fn VM.open(vm: VM, id: u32) needs { Os } { vm.release(id) }
             if vm.cas(o, h, h + M_ONE) { return () }
             continue
         }
-        if owner == 0 { if vm.cas(o, h, h | (th.id << M_AT)) { return () }; continue }
+        if owner == 0 { if vm.cas(o, h, h | (th.id << M_AT)) { vm.arrived(o, called); return () }; continue }
         spins += 1
         if spins < 200 { if (spins & 15) == 0 && vm.ldv(G_STOP) != 0 { th.stopped(vm) }; continue }
         let b = bucket(o)
         vm.park.lock(b)
+        // First this, and then a look at the owner: one who leaves in between wakes somebody again.
+        vm.arrived(o, called)
+        called = false
         h = vm.ldv(o)
         if (h & M_OWNER) == 0 || (h & M_WAITERS) == 0 && !vm.cas(o, h, h | M_WAITERS) { vm.park.unlock(b); continue }
         vm.join(th.id, o, W_ENTER)
@@ -171,6 +183,7 @@ fn VM.open(vm: VM, id: u32) needs { Os } { vm.release(id) }
         th.inside(vm)
         vm.setT(th.id, T_WAITS, 0)
         spins = 0
+        called = true
     }
 }
 @inline(always) @overflow(wrap) pub fn Object.exit(this: Object, vm: VM, mut th: Th) needs { Os } {
@@ -183,24 +196,23 @@ fn VM.open(vm: VM, id: u32) needs { Os } { vm.release(id) }
         if (h & M_AGAIN) != 0 {
             if (h & M_AGAIN) == M_AGAIN && vm.deeper(o, 0xffffffff) { return () }
             if vm.cas(o, h, h - M_ONE) { return () }
-        } else if (h & M_WAITERS) == 0 {
-            if vm.cas(o, h, h & ~M_ALL) { return () }
-        } else { vm.leaveTo(o); return () }
+        } else if vm.cas(o, h, h & ~M_OWNER) { if (h & M_WAITERS) != 0 { vm.wake(o) }; return () }
     }
 }
-/// Gives a monitor up that others wait for, and wakes the first of them.
-@overflow(wrap) fn VM.leaveTo(vm: VM, o: u32) needs { Os } {
+/// Wakes the first one that waits for a monitor, unless one is on his way already. It has been given up just now, and in this order: whoever is coming looks at the owner after he has taken his mark away.
+@overflow(wrap) fn VM.wake(vm: VM, o: u32) needs { Os } {
     let b = bucket(o)
+    if seqAt(vm.park.coming, b << 4) == o { return () }
     vm.park.lock(b)
     let w = vm.waiting(o, W_ENTER, 0)
     let more = w != 0 && vm.waiting(o, W_ENTER, w) != 0
-    if w != 0 { vm.remove(w, W_CALLED) }
-    // Another thread can write a reference into the object at the same time, and that changes this word, too.
-    loop { let h = vm.ldv(o); if vm.cas(o, h, (h & ~M_ALL) | (if more { M_WAITERS } else { 0 })) { break } }
+    if w != 0 { vm.remove(w, W_CALLED); seqSet(vm.park.coming, b << 4, o) }
+    // Somebody else can be the owner by now.
+    if !more { loop { let h = vm.ldv(o); if vm.cas(o, h, h & ~M_WAITERS) { break } } }
     vm.park.unlock(b)
     if w != 0 { vm.open(w) }
 }
-/// Counts entries beyond the 16 that fit into the object. Going down answers false if there are none left.
+/// Counts entries beyond those that fit into the object. Going down answers false if there are none left.
 @overflow(wrap) fn VM.deeper(vm: VM, o: u32, d: u32) -> bool {
     let v: [std.sync.Atomic<u32>] = vm.park.deep.view_of()
     vm.spin(G_DEEP_LOCK)

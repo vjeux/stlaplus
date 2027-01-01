@@ -256,15 +256,15 @@ public abstract class Tool
   private final Context scope(final OpDefNode d, final OpApplNode e, final Context c, final Moment m) {
     final ExprOrOpArgNode[] args = e.args();
     if (d.closed == 0 || tlc2.value.impl.Foreign.any) return this.getOpContext(d, args, c, true, m.cm, toolId);
-    if (d.still && this.calm && this.once(m)) return args.length == 0 ? base(c) : this.call(d, e, c, m); if (c.isOpen()) return this.getOpContext(d, args, c, true, m.cm, toolId);
+    if (d.still && this.calm && this.once(c, m)) return args.length == 0 ? base(c) : this.call(d, e, c, m); if (c.isOpen()) return this.getOpContext(d, args, c, true, m.cm, toolId);
     final FormalParamNode[] formals = d.getParams(); Context c1 = c.shut(); for (int i = 0; i < args.length; i++) c1 = c1.cons(formals[i], this.getVal(args[i], c, true, m.cm, toolId)); return c1;
   }
   /** sTLA+: the same if everybody who can ask for an argument asks in the same states and in the same way, see `Calls`. */
   /**
    * sTLA+: whether an argument may be worked out once for all who ask for it. TLC keeps its value, but not where it works something out for the next state, as for D(x)' or for a property with the names of another module: there each one who asks gets it worked out again, and if that stands in more calls, each of these doubles it. The value is the same each time,
-   * because in a definition that is `still` all of them ask in the same state. So nobody can notice it unless something prints, counts or draws.
+   * because in a definition that is `still` all of them ask in the same state. So nobody can notice it unless something prints, counts or draws. In an ENABLED of an instance it can be another value for somebody who asks in another way, see `Context.isCut`: there everything is as in TLC.
    */
-  private final boolean once(final Moment m) { return m.s1 != null || this.hushed; }
+  private final boolean once(final Context c, final Moment m) { return (m.s1 != null || this.hushed) && !c.isCut(); }
   /** sTLA+: what a definition sees of the names at its call: none of them, or in an instance what that has put in place of constants and variables, see `Context.seen`. */
   private static Context base(final Context c) { return c.isOpen() ? c.seen() : c.shut(); }
   private final Context call(final OpDefNode d, final OpApplNode e, final Context c, final Moment m) {
@@ -288,7 +288,7 @@ public abstract class Tool
   private boolean settled; boolean calm, swift, loud; /** Whether nothing in the specification can be noticed when it is worked out once more. */ private boolean hushed; /** Whether there is only one worker, and no operator of the user's, see `alone`. */ boolean only;
   /** sTLA+: an expression of a fairness condition, see `Once`. */
   final Value once(final Once o, final OpDefNode d, final OpApplNode e, final Context c, final Moment m) {
-    final Value k = o.value(m.s0); if (k != null && !Once.CHECK) return k; final long w = tlc2.output.MP.warned;
+    final Value k = o.value(m.s0); if (k != null && !Once.CHECK) return k; final int w = tlc2.output.MP.warned;
     final Value v = this.part(d.getBody(), this.scope(d, e, c, m), m);
     if (k != null && !Once.same(k, v, new java.util.IdentityHashMap<>(), new java.util.IdentityHashMap<>())) throw new IllegalStateException("another value was kept for " + d.getName() + ": " + k + " and not " + v); // for tests
     o.keep(m.s0, v, w); return v;
@@ -319,7 +319,7 @@ public abstract class Tool
   public final void tells(final boolean on) { if (on == this.counts) return; this.count(0, on ? -1 : Long.MAX_VALUE); this.counts = on; }
   /** sTLA+: the value of `e`, whose operator is `v`. */
   private final Value java(final OpValue v, final OpApplNode e, final Context c, final TLCState s0, final TLCState s1, final int control, final CostModel cm) {
-    final SymbolNode o = e.getOperator(); return o.java != 0 && this.direct && !tlc2.value.impl.Foreign.any && !o.bound && Forms.java(this, Expr.of(e)) ? Operators.worked(this, Expr.of(e), c, new Moment(s0, s1, control, cm)) : v.eval(this, e.getArgs(), c, s0, s1, control, cm);
+    final SymbolNode o = e.getOperator(); if (o.java != 0 && this.direct && !tlc2.value.impl.Foreign.any && !o.bound) { final Expr x = Expr.of(e); if (Forms.java(this, x)) return Operators.worked(this, x, c, new Moment(s0, s1, control, cm)); } return v.eval(this, e.getArgs(), c, s0, s1, control, cm);
   }
   /** sTLA+: one more, and so many more. */
   final void tick() { if (this.counts && --this.left < 0) this.over(true); } // in this order: several workers can have the same tool, and none of them may write into it all the time
@@ -470,7 +470,8 @@ public abstract class Tool
   @Jump private final Value firm(final Expr e, final Context c, final Moment m) { this.ticks(e.count); return e.value; }
   @Jump private final Value far(final Expr e, final Context c, final Moment m) { this.tick(); return this.name(e, c, m); }
   @Jump private final Value at(final Expr e, final Context c, final Moment m) { final Value v = c.near(EXCEPT_AT); return v != null ? v : (Value) c.lookup(EXCEPT_AT); }
-  @Jump private final Value truth(final Expr e, final Context c, final Moment m) { return this.test(e, e.form, c, m) ? BoolValue.ValTrue : BoolValue.ValFalse; }
+  /** sTLA+: whoever jumps here has seen one of these forms. By now it can be another one, or 0: `SymbolNode.bind` makes nodes new. Then it begins once more. */
+  @Jump private final Value truth(final Expr e, final Context c, final Moment m) { final int k = e.form; return !this.asks(k) ? this.form(e, c, m) : this.test(e, k, c, m) ? BoolValue.ValTrue : BoolValue.ValFalse; }
   /** sTLA+: the call of a small definition, whose body stands here with the arguments in it, see `Small`. */
   @Apart private final Value copy(final Expr e, final Context c, final Moment m) { this.tick(); return this.go(e.one, c, m); }
   @Apart private final Value other(final Expr e, final Context c, final Moment m) { return e.node instanceof OpApplNode ? this.appl((OpApplNode) e.node, c, m) : this.evalImpl(e.node, c, m.s0, m.s1, m.control, m.cm); }
@@ -568,7 +569,8 @@ public abstract class Tool
       case Forms.UNEQUAL: { final Value arg1 = this.one(e, c, m), arg2 = this.two(e, c, m); return !(arg1 != null ? Among.equal(arg1, arg2) : arg1.equals(arg2)); }
       case Forms.ALL: { final Expr[] l = e.all; for (int i = 0; i < l.length; i++) if (!this.item(e, i, l[i], c, m)) return false; return true; }
       case Forms.ANY: { final Expr[] l = e.all; for (int i = 0; i < l.length; i++) if (this.item(e, i, l[i], c, m)) return true; return false; }
-      default: { final Value a = this.one(e, c, m); final int w = e.sort; return (w == Loops.WORDS ? Loops.among(this, e, a, c, m) : w > Loops.NONE ? Loops.has(this, e, a, c, m) : Loops.member(this.two(e, c, m), a)) == (k == Forms.IN); }
+      case Forms.IN: case Forms.NOTIN: { final Value a = this.one(e, c, m); final int w = e.sort; return (w == Loops.WORDS ? Loops.among(this, e, a, c, m) : w > Loops.NONE ? Loops.has(this, e, a, c, m) : Loops.member(this.two(e, c, m), a)) == (k == Forms.IN); }
+      default: throw new IllegalStateException("no comparison: " + k); // nobody comes here with another one: whoever has asked has looked at it himself
     }
   }
   /** sTLA+: whether one part of a list holds. */
@@ -588,7 +590,7 @@ public abstract class Tool
   }
   /** sTLA+: the call of a definition, see `Forms.CALL`: its body gets a chain with nothing but the arguments. Those that it asks for first are worked out before, see `Calls.first`. */
   @Apart private final Value call(final Expr e, final Context c, final Moment m) {
-    final Calls.Site s = (Calls.Site) e.known; if (!this.once(m)) return this.appl((OpApplNode) e.node, c, m); this.tick();
+    final Calls.Site s = (Calls.Site) e.known; if (!this.once(c, m)) return this.appl((OpApplNode) e.node, c, m); this.tick();
     final Expr[] l = s.args; if (l.length == 0) return this.go(s.body, base(c), m); if (this.loud) return this.go(s.body, this.call(s.d, (OpApplNode) e.node, c, m), m);
     if (c.isOpen()) { Context c1 = c.seen(); for (int i = 0; i < l.length; i++) { final Value v = this.first(l[i], s.first[i], c, m); c1 = v != null ? c1.with(s.formals[i], v) : c1.with(s.formals[i], Calls.given(this, l[i], c, m)); } return this.go(s.body, c1, m); } // in an instance, the body also sees what that has put in place of constants and variables
     Context c1 = this.first(s.formals[0], l[0], s.first[0], c, m); for (int i = 1; i < l.length; i++) c1 = this.next(c1, s.formals[i], l[i], s.first[i], c, m); return this.go(s.body, c1, m);
@@ -599,14 +601,14 @@ public abstract class Tool
   }
   /** sTLA+: the call of a definition that gets an operator, see `Forms.HANDS`: as `call`, but all names stay. The operator looks for its own ones in the chain of whoever applies it. */
   @Apart private final Value hands(final Expr e, final Context c, final Moment m) {
-    if (this.loud || !this.once(m)) return this.appl((OpApplNode) e.node, c, m); final Calls.Site s = (Calls.Site) e.known; this.tick(); return this.go(s.body, this.with(c, s.formals, s.args, s.first, c, m), m);
+    if (this.loud || !this.once(c, m)) return this.appl((OpApplNode) e.node, c, m); final Calls.Site s = (Calls.Site) e.known; this.tick(); return this.go(s.body, this.with(c, s.formals, s.args, s.first, c, m), m);
   }
   private final Context with(Context c1, final FormalParamNode[] p, final Expr[] l, final int[] first, final Context c, final Moment m) {
     for (int i = 0; i < l.length; i++) { final Value v = this.first(l[i], first[i], c, m); c1 = v != null ? c1.with(p[i], v) : c1.with(p[i], Calls.given(this, l[i], c, m)); } return c1;
   }
   /** sTLA+: F(x) for an operator F that the definition gets, see `Forms.OPERATOR`. If that is a LAMBDA or an operator of a LET, its body sees all names that there are here, as in TLC; a definition of a module only what each call of it sees. */
   @Apart private final Value operator(final Expr e, final Context c, final Moment m) {
-    final Object v = c.found((SymbolNode) e.held); final Expr[] l = e.all; if (!(v instanceof OpDefNode) || this.loud || !this.once(m)) return this.appl((OpApplNode) e.node, c, m);
+    final Object v = c.found((SymbolNode) e.held); final Expr[] l = e.all; if (!(v instanceof OpDefNode) || this.loud || !this.once(c, m)) return this.appl((OpApplNode) e.node, c, m);
     final OpDefNode d = (OpDefNode) v; final FormalParamNode[] p = d.getParams(); if (!d.still || p.length != l.length || Calls.code(d) != 0) return this.appl((OpApplNode) e.node, c, m);
     final int[] first = Calls.first(this, d); this.tick(); return this.go(Expr.of(d.getBody()), this.with(d.closed != 0 ? base(c) : c, p, l, first, c, m), m);
   }
@@ -625,11 +627,11 @@ public abstract class Tool
     switch (a.way) {
       case 0: return null; case Forms.SUM: { final long n = Operators.sum(this, a, c); return n == Operators.NONE ? null : IntValue.gen((int) n); }
       case Forms.TEST: case Forms.CHAIN: { final int is = this.holds(a, c); return is < 0 ? null : (is & 1) != 0 ? BoolValue.ValTrue : BoolValue.ValFalse; }
-      case Forms.ROW: return a.form != 0 ? this.row(a, c, m) : null; default: return this.there(a, c);
+      case Forms.ROW: { final int k = a.form; return k == Forms.TUPLE || k == Forms.RECORD ? this.row(a, k, c, m) : null; } default: return this.there(a, c);
     }
   }
-  @Apart private final Value row(final Expr a, final Context c, final Moment m) {
-    final Expr[] l = a.all; final Value[] v = new Value[l.length]; for (int i = 0; i < v.length; i++) { final Value x = this.there(l[i], c); if (x == null) return null; v[i] = x; } if (a.form == Forms.TUPLE) return new TupleValue(v, m.cm);
+  @Apart private final Value row(final Expr a, final int k, final Context c, final Moment m) {
+    final Expr[] l = a.all; final Value[] v = new Value[l.length]; for (int i = 0; i < v.length; i++) { final Value x = this.there(l[i], c); if (x == null) return null; v[i] = x; } if (k == Forms.TUPLE) return new TupleValue(v, m.cm);
     final UniqueString[] n = (UniqueString[]) a.held; return new RecordValue(a.sort != 0 ? n : n.clone(), v, false, m.cm);
   }
   @Apart private final Value call1Far(final Expr e, final Context c, final Moment m) {
@@ -663,7 +665,7 @@ public abstract class Tool
     final Expr p = n.texts[0]; final Value v = this.there(p, c); if (v == null || !this.passed(p.count)) return this.letsFar(e, c, m); return this.go(n.body, c.with(n.names[0], v), m);
   }
   @Apart private final Value letsFar(final Expr e, final Context c, final Moment m) {
-    if (!this.once(m)) return this.evalImplLetInKind((LetInNode) e.node, c, m); final Calls.Names n = (Calls.Names) e.known; final Expr[] l = n.texts; Context c1 = c;
+    if (!this.once(c, m)) return this.evalImplLetInKind((LetInNode) e.node, c, m); final Calls.Names n = (Calls.Names) e.known; final Expr[] l = n.texts; Context c1 = c;
     for (int i = 0; i < l.length; i++) { final int h = this.loud ? Calls.LATER : n.first[i]; final Value v = this.first(l[i], h, c1, m); c1 = v != null ? c1.with(n.names[i], v) : c1.with(n.names[i], Calls.given(this, l[i], c1, m)); }
     return this.go(n.body, c1, m);
   }
@@ -2455,7 +2457,7 @@ public abstract class Tool
     }
         ExprOrOpArgNode[] args = expr.args();
         SymbolNode opNode = expr.getOperator();
-        if (opNode.java != 0 && this.direct && !tlc2.value.impl.Foreign.any && !opNode.bound && Forms.java(this, Expr.of(expr))) return Operators.worked(this, Expr.of(expr), c, m); // sTLA+
+        if (opNode.java != 0 && this.direct && !tlc2.value.impl.Foreign.any && !opNode.bound) { final Expr x = Expr.of(expr); if (Forms.java(this, x)) return Operators.worked(this, x, c, m); } // sTLA+
         int opcode = Calls.code(opNode); // sTLA+
 
         if (opcode == 0) {
@@ -2901,7 +2903,7 @@ public abstract class Tool
             if ((fval instanceof FcnRcdValue) ||
                 (fval instanceof FcnLambdaValue)) {
               FunctionValue fcn = (FunctionValue)fval;
-              if (this.direct && !tlc2.value.impl.Foreign.any && args.length == 2 && Operators.of(Expr.of(args[1])) != 0) return Operators.at(this, fcn, Expr.of(args[1]), Operators.of(Expr.of(args[1])), c, m); // sTLA+
+              if (this.direct && !tlc2.value.impl.Foreign.any && args.length == 2) { final Expr x = Expr.of(args[1]); final int k = Operators.of(x); if (k != 0) return Operators.at(this, fcn, x, k, c, m); } // sTLA+
               Value argVal = this.part(args[1], c, m);
               result = fcn.apply(argVal, control);
             }
@@ -2912,7 +2914,7 @@ public abstract class Tool
                 Assert.fail("Attempted to evaluate an expression of form f[e1, ... , eN]" +
                             "\nwith f a tuple or record and N > 1.\n" + expr, expr, c);
               }
-              if (this.direct && !tlc2.value.impl.Foreign.any && Operators.of(Expr.of(args[1])) != 0) return Operators.at(this, fcn, Expr.of(args[1]), Operators.of(Expr.of(args[1])), c, m); // sTLA+
+              if (this.direct && !tlc2.value.impl.Foreign.any) { final Expr x = Expr.of(args[1]); final int k = Operators.of(x); if (k != 0) return Operators.at(this, fcn, x, k, c, m); } // sTLA+
               Value aval = this.part(args[1], c, m);
               result = fcn.apply(aval, control);
             }
@@ -2978,7 +2980,7 @@ public abstract class Tool
         case OPCODE_rs:     // RcdSelect
           {
             Value rval = this.part(args[0], c, m);
-            if (rval instanceof RecordValue && expr.expr != null && expr.expr.field != null) { final Value v = ((RecordValue) rval).select(expr.expr.field, expr.expr); if (v != null) return v; } // sTLA+
+            final Expr known = expr.expr; if (rval instanceof RecordValue && known != null && known.field != null) { final Value v = ((RecordValue) rval).select(known.field, known); if (v != null) return v; } // sTLA+
             return this.select(expr, args, rval, c, control); // sTLA+: what follows is there
           }
         case OPCODE_se:     // SetEnumerate

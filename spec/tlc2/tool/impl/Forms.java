@@ -56,7 +56,14 @@ final class Forms implements ToolGlobals {
   /** For an operator that `Operators` works out: its node knows its parts from now on. That can also be asked while the constants get their values, when the other forms aren't settled yet. */
   static boolean java(final Tool t, final Expr e) {
     if (e.form == JAVA || e.form == ORDER) return true; if (t.young || !t.swift) synchronized (SymbolNode.class) { early.add(e); }
-    synchronized (SymbolNode.class) { final OpApplNode a = (OpApplNode) e.node; final SymbolNode n = a.getOperator(); if (!n.unbound(e)) return false; final ExprOrOpArgNode[] l = a.getArgs(); e.sort = n.java; e.all = t.swift ? in(t, e, l) : Expr.of(l); e.one = e.all[0]; if (l.length > 1) e.two = e.all[1]; if (t.swift) { parts(t, e, e.all); e.known = l.length == 2 && n.java <= Operators.MOD ? Operators.row(e) : null; if (e.known != null) { final Operators.Row w = (Operators.Row) e.known; w.name = name(t, w.base); } e.way = sum(e); } else e.way = 0; e.form = Operators.orders(n.java) ? ORDER : JAVA; return true; }
+    synchronized (SymbolNode.class) {
+      if (e.form == JAVA || e.form == ORDER) return true; /* somebody else has been here meanwhile, and is using it */ final OpApplNode a = (OpApplNode) e.node; final SymbolNode n = a.getOperator(); final ExprOrOpArgNode[] l = a.getArgs(); byte w; int turn;
+      do {
+        turn = Expr.turn; if (!n.unbound(e)) return false; w = 0; e.sort = n.java; e.all = t.swift ? in(t, e, l) : Expr.of(l); e.one = e.all[0]; if (l.length > 1) e.two = e.all[1];
+        if (t.swift) { parts(t, e, e.all); e.known = l.length == 2 && n.java <= Operators.MOD ? Operators.row(e) : null; if (e.known != null) { final Operators.Row r = (Operators.Row) e.known; r.name = name(t, r.base); } w = sum(e); }
+      } while (turn != Expr.turn);
+      e.form = Operators.orders(n.java) ? ORDER : JAVA; e.way = w; return true;
+    }
   }
 
   /** Nodes that somebody has looked at while the constants got their values. They don't know their parts yet. As soon as a tool is ready, they are looked at once more: often these are the ones that are used most. */
@@ -64,7 +71,7 @@ final class Forms implements ToolGlobals {
   /** What this name stands for was found out while the constants got their values. */
   static void young(final SymbolNode n) { synchronized (SymbolNode.class) { names.add(n); } }
   /** A tool is ready. */
-  static void ready() { Pieces.done(); synchronized (SymbolNode.class) { for (final SymbolNode n : names) n.stands = null; for (final Expr e : early) e.form = 0; early = new ArrayList<>(); names = new ArrayList<>(); } }
+  static void ready() { Pieces.done(); synchronized (SymbolNode.class) { for (final SymbolNode n : names) n.stands = null; for (final Expr e : early) e.renew(); early = new ArrayList<>(); names = new ArrayList<>(); } }
 
   /** The names of the first two parts, and the second one itself if it is a number that stands there. */
   private static void parts(final Tool t, final Expr e, final Expr[] l) { e.held = name(t, l[0]); e.also = l.length > 1 ? name(t, l[1]) : null; e.value = null; if (l.length == 2 && stands(t, e, l[1]) && !(e.value instanceof IntValue)) e.value = null; }
@@ -74,15 +81,18 @@ final class Forms implements ToolGlobals {
   /** Looks at a node for the first time, or once more after `SymbolNode.bind`. The tool has to be ready. The lock: see `SymbolNode.unbound`. */
   static void look(final Tool t, final Expr e) {
     synchronized (SymbolNode.class) {
-      byte k = OTHER; if (e.form != 0 && e.form != ONCE) return; if (t.young) early.add(e);
-      final SemanticNode n = e.node;
+      if (e.form != 0 && e.form != ONCE) return; if (t.young) early.add(e); byte k, w; int turn; do { turn = Expr.turn; k = found(t, e); if (k == JAVA || k == ORDER) return; w = straight(e, k); } while (turn != Expr.turn); // these two have theirs from `java`
+      e.form = k; e.way = w;
+    }
+  }
+  private static byte found(final Tool t, final Expr e) {
+      byte k = OTHER; final SemanticNode n = e.node;
       if (n instanceof NumeralNode || n instanceof StringNode) { final Object v = n.getToolObject(Tool.toolId); if (v instanceof Value) { e.value = (Value) v; k = VALUE; if (v instanceof IntValue) { e.place = ((IntValue) v).val; k = NUMBER; } } }
       else if (n instanceof OpApplNode) k = of(t, e, (OpApplNode) n);
       else if (n instanceof LetInNode) { final Calls.Names l = Calls.names(t, e, (LetInNode) n); if (l != null) { e.known = l; k = LET; } }
       else if (n instanceof AtNode) k = AT;
       else if (n instanceof LabelNode) { e.one = Expr.of(((LabelNode) n).getBody()); k = LABEL; }
-      if (k != JAVA && k != ORDER) e.way = straight(e, k); e.form = k; // these two have theirs from `java`
-    }
+      return k;
   }
 
   /**
