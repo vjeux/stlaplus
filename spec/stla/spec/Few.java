@@ -2,6 +2,7 @@ package stla.spec;
 
 import java.util.Arrays;
 import java.util.List;
+import tlc2.tool.Action;
 import tlc2.tool.IStateFunctor;
 import tlc2.tool.TLCState;
 import tlc2.tool.impl.Tool;
@@ -47,6 +48,11 @@ public final class Few {
     try { t.getInitStates(new IStateFunctor() { @Override public Object addElement(TLCState s) { if (stopped || n[0] == STATES) stop(t); long had = t.most(); t.count(t.work(), Long.MAX_VALUE); try { return to.addElement(s); } finally { t.count(t.work(), had); n[0]++; } } }); return stopped ? n[0] : -1; }
     catch (RuntimeException | StackOverflowError e) { if (stopped) return n[0]; throw e; } finally { t.count(t.work(), Long.MAX_VALUE); making = false; }
   }
-  /** Those behind the first `n` ones: somebody has these already. */
-  static IStateFunctor behind(long n, IStateFunctor to) { if (n <= 0) return to; long[] left = {n}; return new IStateFunctor() { @Override public Object addElement(TLCState s) { if (left[0] > 0) { left[0]--; return null; } return to.addElement(s); } }; }
+  /**
+   * Those behind the first `n` ones: somebody has these already. But TLC has looked at each of them before it made the next one, and for its fingerprint it lists and sorts all values of a state. The states behind it can have the same objects: in `s = A \cup B /\ (q = 0 \/ q \in s)`, the second part goes through the list if the first one has given a state, and else through what
+   * was written, in another order and with some members twice. So all that is done here with these, too. Else the first `n` would be other ones than before, and some states would never come.
+   */
+  static IStateFunctor behind(Tool t, long n, IStateFunctor to) { if (n <= 0) return to; long[] left = {n}; return new IStateFunctor() { @Override public Object addElement(TLCState s) { if (left[0] > 0) { left[0]--; look(t, s); return null; } return to.addElement(s); } }; }
+  /** What TLC does with an initial state that it has seen before, and with one outside of the constraints: see `ModelChecker.DoInitFunctor`. Nobody notices that it is done once more, see `Start.of`. */
+  private static void look(Tool t, TLCState s) { if (t.isInModel(s)) { s.fingerPrint(); return; } for (Action a : t.getInvariants()) t.isValid(a, s); for (Action a : t.getImpliedInits()) t.isValid(a, s); }
 }

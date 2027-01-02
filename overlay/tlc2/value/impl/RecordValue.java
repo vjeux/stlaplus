@@ -712,6 +712,7 @@ public class RecordValue extends Value implements FunctionValue {
 
   @Override
   public final void deepNormalize() {
+    if (this.plain) return; // sTLA+: all of it is sorted already, see `Itself.plain`
 	  try {
       if (this.text != null && !this.isNorm) { final int[] to = this.text.to; for (int i = 0; i < to.length; i++) this.values[to[i]].deepNormalize(); this.normalize(); return; } // sTLA+: in the order of the text, because the first one that fails counts
       final Value[] values = this.snapshot().values;

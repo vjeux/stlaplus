@@ -376,7 +376,8 @@ final class Terms {
   }
   private static boolean calm(Object[] p) { for (int i = 1; i < p.length; i++) if (!tlc2.value.impl.Filled.calm((Value) p[i])) return false; return true; }
   /** The same for somebody who has the sets of the states: one that stands in a state has its number, and so all that it is made of was looked at. */
-  private boolean calm1(Object[] p) { for (int i = 1; i < p.length; i++) { Value x = (Value) p[i]; if ((x instanceof SetPredValue || !own(x)) && !tlc2.value.impl.Filled.calm(x, calms)) return false; } return true; }
+  private boolean calm1(Object[] p) { for (int i = 1; i < p.length; i++) if (!calm((Value) p[i])) return false; return true; }
+  private boolean calm(Value x) { return !(x instanceof SetPredValue) && own(x) || tlc2.value.impl.Filled.calm(x, calms); }
   private final java.util.Set<Value> calms = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
   private static boolean keeps(Value[] l) { for (Value v : l) if (!keeps(v)) return false; return true; }
   /**
@@ -402,12 +403,47 @@ final class Terms {
     int[] of = new int[p.length]; for (int i = 1; i < p.length; i++) of[i] = part((Value) p[i]);
     try { if (Compiler.more(v, WRITTEN_MOST)) throw no(); v.fingerPrint(FP64.New()); } catch (RuntimeException e) { throw no(); }
     Value l = Questions.list(v, viewed ? null : this); if (l == null || !(l instanceof SetEnumValue)) throw no(); boolean o = keeping; keeping = false; int f; try { f = number(l); } finally { keeping = o; }
-    long[] w = new long[p.length + 1]; w[0] = word(f); w[1] = (Integer) p[0]; for (int i = 1; i < p.length; i++) w[1 + i] = word(of[i]); int r = add(WRITTEN, count(f), w), i = (int) (cell(r, 0) >>> 32); sizes.put(r, p.length - 1); if (values[i] == null) { int k = Nests.parts(v, Nests.MOST, this); values[i] = v; own.put(v, r); nests.put(r, k); if (stays == stay.length) stay = Arrays.copyOf(stay, 2 * stays); if (stays > 0 && stay[stays - 1] >= i) throw new IllegalStateException("a set that TLC keeps as it was written, twice"); stay[stays++] = i; } else if (given || copied) { members += 8 + count(f); if (members > ALSO) { also.clear(); lost.clear(); members = 8 + count(f); } also.put(v, r); } written = true; return r;
+    long[] w = new long[p.length + 1]; w[0] = word(f); w[1] = (Integer) p[0]; for (int i = 1; i < p.length; i++) w[1 + i] = word(of[i]); int r = add(WRITTEN, count(f), w), i = (int) (cell(r, 0) >>> 32); sizes.put(r, p.length - 1); if (values[i] == null) { int k = Nests.parts(v, Nests.MOST, this); stands(r, i, v); nests.put(r, k); } else if (given || copied) { members += 8 + count(f); if (members > ALSO) { also.clear(); lost.clear(); members = 8 + count(f); } also.put(v, r); } written = true; return r;
   }
+  /** `v` is TLC's object for the new form `r`, whose number is `i`. It stays, with its list and with what stands here about it: that is counted as about so many bytes. */
+  private void stands(int r, int i, Value v) { share.stands(320 + 4L * count(r)); values[i] = v; own.put(v, r); if (stays == stay.length) stay = Arrays.copyOf(stay, 2 * stays); if (stays > 0 && stay[stays - 1] >= i) throw new IllegalStateException("a set that TLC keeps as it was written, twice"); stay[stays++] = i; }
+  /**
+   * The word of a \cup b, for the set `a` of a state and another set `b`, see `added`, if TLC keeps the union as it was written: the same that `kept` finds, without TLC's own list. Both lists are sorted and all of their members have numbers, so these are put together. If two members can't be compared, this asks, and then TLC does it. 0 if TLC's way has
+   * to do it: for too many members or levels, and where TLC can come to a member that it can't compare before it finds an equal one, see `apart`. This way finds that one at once.
+   */
+  long join(int a, int b) {
+    int x = list(a), y = list(b), m = count(x), k = count(y), n = 1 + nested(a) + nested(b); if (n > Nests.MOST || m + k > WRITTEN_MOST || apart() && (type(x) == 0 || type(x) != type(y))) return 0;
+    Value v = tlc(a), q = tlc(b); SetEnumValue p = tlc2.value.impl.Filled.list(v), o = tlc2.value.impl.Filled.list(q); if (p == null || o == null || p.elems.size() != m || o.elems.size() != k) return 0;
+    int l = joined(x, y, p.elems, o.elems); Value[] e = both; both = null; int r = add(WRITTEN, count(l), new long[] {word(l), CUP, word(counts(a)), word(counts(b))}), i = (int) (cell(r, 0) >>> 32); if (values[i] != null) return word(r);
+    sizes.put(r, 2); nests.put(r, n); stands(r, i, tlc2.value.impl.Filled.cup(v, q, e == null ? p : new SetEnumValue(e, true))); return word(r);
+  }
+  /** How many others stand in a set of a state, with itself, as `Nests` counts them. */
+  private int nested(int f) { return kind(f) == WRITTEN ? nests.getOrDefault(f, 1) : Nests.parts(tlc(f), Nests.MOST, this); }
+  /**
+   * The members of two sorted lists in one. Of two equal ones that of `a` stays, as in TLC, which goes through `a` first. Those of `b` come in order, so each one stands behind the one before it, and whoever can be compared with one of two neighbors can be compared with the other one, see `sort`. `p` and `o`: the same members as TLC's objects. `both` gets
+   * them for the new list, and stays null if that is the one of `a`. So each set has the objects of the one before it in its list, as in TLC: made again for each set, they would take most of the memory.
+   */
+  private int joined(int a, int b, ValueVec p, ValueVec o) {
+    int m = count(a), k = count(b), n = m, at = 0; long[] w = aside(m + k), q = cells; System.arraycopy(q, a + 2, w, 0, m); both = null;
+    for (int i = 0; i < k; i++) {
+      long v = q[b + 2 + i]; int x = form(v), lo = at, hi = n; boolean there = false; while (lo < hi && !there) { int j = lo + (hi - lo >> 1), d = compare(x, form(w[j])); if (d == 0) { there = true; lo = j; } else if (d < 0) hi = j; else lo = j + 1; }
+      at = lo + 1; if (there) continue; if (both == null) { both = new Value[m + k]; for (int j = 0; j < m; j++) both[j] = p.elementAt(j); }
+      System.arraycopy(w, lo, w, lo + 1, n - lo); w[lo] = v; System.arraycopy(both, lo, both, lo + 1, n - lo); both[lo] = o.elementAt(i); n++;
+    }
+    if (n == m) return a; if (n < m + k) both = Arrays.copyOf(both, n); if (Run.MACHINE == 2) for (int j = 0; j < n; j++) if (number(both[j]) != form(w[j])) throw new IllegalStateException("another member in the list of a union: " + both[j]);
+    return put(n, type(a) != 0 && type(a) == type(b) ? type(a) : -1);
+  }
+  private Value[] both;
+  /**
+   * The form of a set that is about to be a part of a union, or 0 if TLC's way has to do it: because TLC doesn't keep it as it was written, or because it makes a difference that TLC lists the whole and not this part, see `written`.
+   */
+  int added(Value v) { try { if (ways(v) == null || !calm(v)) return 0; } finally { calms.clear(); } return form(kept(v)); }
+  /** What a set is as a part of another one: a filter only counts by its members there, see `part`. */
+  private int counts(int f) { return kind(f) == WRITTEN && cell(f, 3) == FILTER ? list(f) : f; }
   /** The same for a filter whose members are there, as a set with a list. */
   long filtered(int f) {
     if (viewed || kind(f) != SET || count(f) > WRITTEN_MOST) throw no(); int r = add(WRITTEN, count(f), new long[] {word(f), FILTER}), i = (int) (cell(r, 0) >>> 32); sizes.put(r, 0);
-    if (values[i] == null) { Value v = tlc2.value.impl.Filled.filter((SetEnumValue) tlc(f)); values[i] = v; own.put(v, r); if (stays == stay.length) stay = Arrays.copyOf(stay, 2 * stays); if (stays > 0 && stay[stays - 1] >= i) throw new IllegalStateException("a set that TLC keeps as it was written, twice"); stay[stays++] = i; }
+    if (values[i] == null) stands(r, i, tlc2.value.impl.Filled.filter((SetEnumValue) tlc(f)));
     written = true; return word(r);
   }
   /** What a value is after TLC has written it to its disk and has read it from there: each set in it that was kept as it was written has a list then, and is one like any other. */

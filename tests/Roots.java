@@ -9,13 +9,13 @@ import java.util.stream.*;
  * Checks that the collector finds every reference, in the code that the translator wrote. It knows nothing of how the translator decides: it reads the Blood code, and follows each
  * reference on each way through each function.
  *
- *   java [-Dwithout=1000] [-Dprogram=./stla] Roots.java DIR
+ *   java [-Dwithout=1000 [-Djumps=true]] [-Dprogram=./stla] Roots.java DIR
  *
  * A reference is safe while the collector runs if it is in a word of the shadow stack that belongs to the frame, or if it can be reached from an argument (which the caller keeps)
  * through fields that never change. All others are lost when something is called that can collect, and it is a mistake if the code uses them later, or hands them to a function that
  * can collect. Objects of some classes are registered when they are made and never collected (`lasting` in gen/classes.blood); that this happens is checked too.
  *
- * `without`: takes away single words that keep something, and says whether it notices. `program`: how much the native stack can grow before a thread looks whether it ends.
+ * `without`: takes away single words that keep something, and says whether it notices; with `jumps` only in functions that jump out of several loops at once. `program`: how much the native stack can grow before a thread looks whether it ends.
  */
 public class Roots {
   // ---------------------------------------------------------------- reading the code
@@ -306,20 +306,22 @@ public class Roots {
   }
 
   static final class S {
+    int jmp; // what the variable of this name has: 0 where nobody jumps, -1 if that isn't known. See [[loop]].
     final HashMap<Integer, V> v; int has; boolean collected, blind; // words of the frame, -1 without one; whether something may have been collected on the way here; whether nobody looked at the end of the stacks for the frame
     S(HashMap<Integer, V> v, int has, boolean c) { this.v = v; this.has = has; this.collected = c; }
-    S copy() { S r = new S(new HashMap<>(v), has, collected); r.blind = blind; return r; }
+    S copy() { S r = new S(new HashMap<>(v), has, collected); r.blind = blind; r.jmp = jmp; return r; }
     /** Null stands for a place that no way leads to. */
     static S meet(S a, S b) {
       if (a == null) return b == null ? null : b.copy(); if (b == null) return a;
       a.v.keySet().retainAll(b.v.keySet());
       for (Map.Entry<Integer, V> e : a.v.entrySet()) e.setValue(e.getValue().meet(b.v.get(e.getKey())));
       if (a.has != b.has) { int h = Math.min(a.has, b.has); a.has = h; for (Map.Entry<Integer, V> e : a.v.entrySet()) e.setValue(e.getValue().without(Math.max(h, 0), 4096)); }
+      if (a.jmp != b.jmp) a.jmp = -1;
       a.collected |= b.collected;
       a.blind = a.has >= 0 && (a.blind || b.blind);
       return a;
     }
-    static boolean same(S a, S b) { if (a == null || b == null) return a == b; if (a.has != b.has || a.collected != b.collected || a.blind != b.blind || !a.v.keySet().equals(b.v.keySet())) return false; for (Map.Entry<Integer, V> e : a.v.entrySet()) if (!e.getValue().same(b.v.get(e.getKey()))) return false; return true; }
+    static boolean same(S a, S b) { if (a == null || b == null) return a == b; if (a.has != b.has || a.jmp != b.jmp || a.collected != b.collected || a.blind != b.blind || !a.v.keySet().equals(b.v.keySet())) return false; for (Map.Entry<Integer, V> e : a.v.entrySet()) if (!e.getValue().same(b.v.get(e.getKey()))) return false; return true; }
   }
 
   static final java.util.Set<String> PLAIN = java.util.Set.of("i32", "i64", "u32", "u64", "bool", "u16", "i16", "i8", "u8", "f32", "f64", "()", "VM", "view VM", "str", "Th", "view Os");
@@ -462,7 +464,7 @@ public class Roots {
     final Map<Integer, String> names = new HashMap<>();
     int ids;
     S s;
-    S brk, cont, thrown; boolean inTry;
+    Map<Integer, S> brk = new TreeMap<>(); S cont, thrown; boolean inTry;
     S exit;
     boolean gcs, relies, tight = true; final BitSet from = new BitSet(); // found
     final java.util.Set<String> said = new HashSet<>();
@@ -513,15 +515,30 @@ public class Roots {
 
     // ---------------------------------------------------------------- statements
 
+    Map<Integer, S> away = new TreeMap<>(); // the ways that have just left a loop with something in `jmp`
     /** The value of a block is that of its last expression. */
     V block(Block b, boolean value) {
       scopes.push(new HashMap<>());
       V r = V.plain("()");
-      for (int i = 0; i < b.l.size(); i++) { if (s == null) break; r = stm(b.l.get(i), value && i == b.l.size() - 1); }
+      for (int i = 0; i < b.l.size(); i++) {
+        Node n = b.l.get(i);
+        if (!away.isEmpty()) {
+          Map<Integer, S> w = away; away = new TreeMap<>(); S rest = s; Integer k = w.containsKey(-1) ? null : jumps(n);
+          if (k != null && w.containsKey(k)) { s = w.remove(k); stm(((If) n).then, false); s = S.meet(rest, s); away = w; continue; }
+          if (k != null) { away = w; continue; }
+          for (S x : w.values()) s = S.meet(s, x);
+        }
+        if (s == null) break;
+        r = stm(n, value && i == b.l.size() - 1);
+      }
+      for (S x : away.values()) s = S.meet(s, x);
+      away = new TreeMap<>();
       Map<String, Integer> m = scopes.pop();
       if (s != null) s.v.keySet().removeAll(m.values());
       return r;
     }
+    /** `if jmp == 2 { ... }`: 2. */
+    static Integer jumps(Node n) { return n instanceof If && ((If) n).els == null && ((If) n).cond instanceof Bin && ((Bin) ((If) n).cond).op.equals("==") && ((Bin) ((If) n).cond).a instanceof Name && ((Name) ((Bin) ((If) n).cond).a).s.equals("jmp") ? num(((Bin) ((If) n).cond).b) : null; }
     V stm(Node n, boolean value) {
       if (n instanceof Let) {
         Let l = (Let) n;
@@ -539,6 +556,7 @@ public class Roots {
         V v = eval(a.e);
         Integer id = find(a.name);
         if (id == null) throw new IllegalStateException(f.name + ":" + n.line + ": " + a.name);
+        if (s != null && a.name.equals("jmp")) s.jmp = num(a.e);
         if (s != null && a.plain) { V old = s.v.get(id); if (old != null && old.ref || v.ref) s.v.put(id, v.ref ? v.as(old == null ? v.type : old.type) : v); }
         return V.plain("()");
       }
@@ -546,7 +564,7 @@ public class Roots {
       if (n instanceof Try) { attempt((Try) n, value); return last; }
       if (n instanceof Ret) { V v = ((Ret) n).e == null ? V.plain("()") : eval(((Ret) n).e); if (s != null) leave(v, n.line); return V.plain("()"); }
       if (n instanceof Fail) { eval(((Fail) n).e); fails(); s = null; return V.plain("()"); }
-      if (n instanceof Brk) { brk = S.meet(brk, s); s = null; return V.plain("()"); }
+      if (n instanceof Brk) { if (s != null) brk.put(s.jmp, S.meet(brk.get(s.jmp), s)); s = null; return V.plain("()"); }
       if (n instanceof Cont) { cont = S.meet(cont, s); s = null; return V.plain("()"); }
       if (n instanceof Block) return block((Block) n, value);
       return eval(n);
@@ -565,20 +583,23 @@ public class Roots {
       throw new IllegalStateException(f.name + ":" + e.line + ": which word?");
     }
 
+    /** A jump out of several loops says in `jmp` where it goes, and leaves the first one. Behind each loop on its way stands `if jmp == 2 { ... break }`. So there is a state for each value of `jmp`, and only the one for 2 goes into this `if`. What was collected
+     *  on the way of a jump doesn't matter for the code behind, where only the others come. Before, this program complained 679 times about Apalache, whose code is full of such jumps, and each time it was wrong. */
     void loop(Loop l) {
-      S b0 = brk, c0 = cont;
+      Map<Integer, S> b0 = brk; S c0 = cont;
       S head = s == null ? null : s.copy(), end = null;
       for (int n = 0; ; n++) {
-        brk = cont = null;
+        brk = new TreeMap<>(); cont = null;
         s = head == null ? null : head.copy();
         end = null;
-        if (l.cond != null) { eval(l.cond); end = s == null ? null : s.copy(); }
+        // `while true` only ends by a `break`.
+        if (l.cond != null) { eval(l.cond); end = s == null || l.cond instanceof Name && ((Name) l.cond).s.equals("true") ? null : s.copy(); }
         block(l.body, false);
         S next = S.meet(head == null ? null : head.copy(), S.meet(s, cont));
         if (S.same(next, head) || n > 200) break;
         head = next;
       }
-      s = S.meet(end, brk);
+      away = brk; s = S.meet(end, away.remove(0));
       brk = b0; cont = c0;
     }
 
@@ -861,7 +882,7 @@ public class Roots {
   static void without(List<Fn> work, int n) {
     Random r = new Random(1);
     int found = 0, not = 0;
-    List<Fn> l = work.stream().filter(f -> f.file.startsWith("src")).toList();
+    List<Fn> l = work.stream().filter(f -> f.file.startsWith("src") && (!Boolean.getBoolean("jumps") || Arrays.stream(f.toks, f.from, f.to).anyMatch(t -> t.s.equals("jmp")))).toList();
     while (found + not < n) {
       Fn f = l.get(r.nextInt(l.size()));
       List<Integer> at = new ArrayList<>();

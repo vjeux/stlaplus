@@ -321,6 +321,7 @@ public static final SetEnumValue EmptySet = new SetEnumValue(new ValueVec(0), tr
   
   @Override
   public final void deepNormalize() {
+    if (this.plain) return; // sTLA+: all of it is sorted already, see `Itself.plain`
 	    try {
       final ValueVec elems = this.elems;
       for (int i = 0; i < elems.size(); i++) {

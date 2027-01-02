@@ -789,6 +789,7 @@ public class FcnRcdValue extends Value implements FunctionValue, IFcnRcdValue {
 
   @Override
   public final void deepNormalize() {
+    if (this.plain) return; // sTLA+: all of it is sorted already, see `Itself.plain`
 	  try {
       final Value[] values = this.snapshot().values;
       for (int i = 0; i < values.length; i++) {

@@ -412,6 +412,7 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
     ValueEnumeration Enum;
     private Again had = constant ? new Again() : null; // sTLA+: what has come so far, if it may be kept
     private Again.Members again; // sTLA+: the list, for whoever begins again and finds one
+    private tlc2.tool.impl.Moment moment; // sTLA+: all members are asked in the same one
 
     public Enumerator() {
       if (!(inVal instanceof Enumerable)) {
@@ -452,7 +453,8 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
             "\nis an element of a set of " + ids.length + "-tuples.", getSource());
           }
         }
-        Value  res = (Value) tool.eval(pred, con1, state, pstate, control, cm);
+        if (moment == null || moment.cm != cm) moment = new tlc2.tool.impl.Moment(state, pstate, control, cm); // sTLA+
+        Value  res = tool instanceof tlc2.tool.impl.Tool ? ((tlc2.tool.impl.Tool) tool).part(pred, con1, moment) : (Value) tool.eval(pred, con1, state, pstate, control, cm); // sTLA+
         if (!(res instanceof IBoolValue)) {
           Assert.fail("Evaluating predicate " + pred + " yielded non-Boolean value.", getSource());
         }

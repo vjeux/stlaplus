@@ -65,6 +65,13 @@ public final class Filled {
     if (v instanceof SetPredValue) return ((SetPredValue) v).inVal instanceof SetEnumValue; if (v instanceof SetOfFcnsValue) return there(((SetOfFcnsValue) v).fcnSet); if (v instanceof SetOfRcdsValue) return there(((SetOfRcdsValue) v).rcdSet);
     if (v instanceof SetOfTuplesValue) return there(((SetOfTuplesValue) v).tupleSet); return v instanceof SubsetValue && there(((SubsetValue) v).pset);
   }
+  /** The list that TLC has made of the members of this set itself, in order; null if there is none. */
+  public static SetEnumValue list(Value v) {
+    SetEnumValue l = v instanceof SetEnumValue ? (SetEnumValue) v : v instanceof SetCupValue ? ((SetCupValue) v).cupSet : v instanceof SetOfRcdsValue ? ((SetOfRcdsValue) v).rcdSet : v instanceof SetOfTuplesValue ? ((SetOfTuplesValue) v).tupleSet : v instanceof SetOfFcnsValue ? ((SetOfFcnsValue) v).fcnSet : v instanceof SetCapValue ? ((SetCapValue) v).capSet
+      : v instanceof SetDiffValue ? ((SetDiffValue) v).diffSet : v instanceof UnionValue ? ((UnionValue) v).realSet : v instanceof SubsetValue ? ((SubsetValue) v).pset : v instanceof SetPredValue && ((SetPredValue) v).inVal instanceof SetEnumValue ? (SetEnumValue) ((SetPredValue) v).inVal : null;
+    return there(l) && l.isNormalized() ? l : null;
+  }
+  /** TLC's own a \cup b after it has listed that. */ public static Value cup(Value a, Value b, SetEnumValue list) { SetCupValue v = new SetCupValue(a, b); v.cupSet = list; return v; }
   /** How many members the list of a set has that TLC keeps as it was written; -1 if it has none. */
   public static int size(Value v) { SetEnumValue s = v instanceof SetCupValue ? ((SetCupValue) v).cupSet : v instanceof SetCapValue ? ((SetCapValue) v).capSet : v instanceof SetDiffValue ? ((SetDiffValue) v).diffSet : v instanceof UnionValue ? ((UnionValue) v).realSet : null; return there(s) ? s.elems.size() : -1; }
   private static boolean more(Value[] a, Value[] b) { if (a.length != b.length) return any(a); for (int i = 0; i < a.length; i++) if (more(a[i], b[i])) return true; return false; }
@@ -190,8 +197,14 @@ public final class Filled {
   private static void whole(Value[] l, int n) { if (!stla.spec.Engine.fit(l, n)) throw new tlc2.tool.impl.QuietTool.Stop("values that TLC can't all compare"); }
   /**
    * For operators in Java that look for something with a loop of their own, from the first one on, until two are equal. What is compared there, in one order or another, has to be fit for that; what TLC never compares doesn't count. `name`: the method.
+   *
+   * Two of them go through the values of a function as they stand in its list, and that is only sorted when somebody needs it in order: `IsInjective` ends at two equal values, and `\sqsubseteq` at an argument with too many copies. What they don't get to can be something that they would fail at, such as a string among numbers. So that must not be there.
    */
   public static void loops(String name, Value[] a) {
+    switch (name) {
+      case "tlc2.overrides.Functions.IsInjective": { Value[] v = a[0] instanceof SetOfRcdsValue ? ((SetOfRcdsValue) a[0]).values : a[0] instanceof TupleValue || a[0] instanceof FcnRcdValue && ((FcnRcdValue) a[0]).intv != null ? new Value[0] : values(a[0]); whole(v, v.length); break; }
+      case "tlc2.module.Bags.SqSubseteq": for (Value x : a) for (Value v : values(x)) if (!(v instanceof IntValue)) throw new tlc2.tool.impl.QuietTool.Stop("a bag with something else than numbers"); break;
+    }
     if (!Mixed.apart) return;
     switch (name) {
       case "tlc2.module.TLC.CombineFcn": case "tlc2.module.Bags.BagCup": case "tlc2.module.Bags.BagDiff": case "tlc2.module.Bags.SqSubseteq": pairs(kinds(arguments(a[0])), kinds(arguments(a[1]))); return;
@@ -200,7 +213,6 @@ public final class Filled {
         Value s = a[0].toSetEnum(); if (s == null) return; Value[] l = ((SetEnumValue) s).elems.toArray(), all = {}; // the method sorts them first, see `sorts`
         for (Value x : l) { Value[] b = kinds(arguments(x)); pairs(b, all); Value[] c = java.util.Arrays.copyOf(all, all.length + b.length); System.arraycopy(b, 0, c, all.length, b.length); all = kinds(c); } return;
       }
-      case "tlc2.module.Bags.BagOfAll": throw new tlc2.tool.impl.QuietTool.Stop("what an operator makes of the members of a bag"); // it compares these with each other
       default: for (Value x : a) { Value[] d = arguments(x), v = values(x); whole(d, d.length); whole(v, v.length); }
     }
   }
@@ -233,6 +245,7 @@ public final class Filled {
   /** Looks at everything that `s.member(x)` looks at in one order or another. */
   private static void every(Value s, Value x) {
     if (listed(s) || s instanceof SetPredValue) return; // a filter that is not listed does it itself
+    Value of = range(s); if (of != null) { Value t = x.toTuple(); if (t != null) for (Value y : ((TupleValue) t).elems) if (!member(of, y)) return; return; } // Seq(S)
     if (s instanceof UnionValue && ((UnionValue) s).set instanceof Enumerable) { int k = 0; ValueEnumeration n = ((Enumerable) ((UnionValue) s).set).elements(); Value y; while ((y = n.nextElement()) != null) { if (++k > MANY) throw new tlc2.tool.impl.QuietTool.Stop("a large set"); member(y, x); } }
     else if (s instanceof SetCupValue) { if (!member(((SetCupValue) s).set1, x)) every(((SetCupValue) s).set2, x); }
     else if (s instanceof SetCapValue) { if (member(((SetCapValue) s).set1, x)) every(((SetCapValue) s).set2, x); }

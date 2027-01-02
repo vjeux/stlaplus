@@ -408,6 +408,9 @@ public class FcnLambdaValue extends Value implements FunctionValue, IFcnLambdaVa
     return evalBody(ctx, this.control);
   }
 
+  /** sTLA+: the same for all arguments, one after the other: none of them needs a moment of its own. Without one it is TLC's way. */
+  private Value evalBody(final Context ctx, final tlc2.tool.impl.Moment m) { return m != null ? ((tlc2.tool.impl.Tool) this.tool).part(this.body, ctx, m) : evalBody(ctx); }
+
   protected Value evalBody(Context ctx, int control) {
 	return (Value) this.tool.eval(this.body, ctx, this.state, this.pstate, control, this.cm);
   }
@@ -688,6 +691,7 @@ public class FcnLambdaValue extends Value implements FunctionValue, IFcnLambdaVa
         int idx = 0;
         ValueEnumeration Enum = this.params.elements();
         Value  arg;
+        final tlc2.tool.impl.Moment m = this.getClass() == FcnLambdaValue.class && this.tool instanceof tlc2.tool.impl.Tool ? new tlc2.tool.impl.Moment(this.state, this.pstate, this.control, this.cm) : null; // sTLA+: a class of the user's can have an `evalBody` of its own
         if (this.params.length() == 1) {
           while ((arg = Enum.nextElement()) != null) {
             domain[idx] = arg;
@@ -710,7 +714,7 @@ public class FcnLambdaValue extends Value implements FunctionValue, IFcnLambdaVa
             else {
               c1 = c1.cons(formals[0][0], arg);
             }
-            values[idx++] = evalBody(c1);
+            values[idx++] = evalBody(c1, m); // sTLA+
           }
 	      if (this.params.domains[0] instanceof IntervalValue) {
 	      	final IntervalValue iv = (IntervalValue) this.params.domains[0];
@@ -746,7 +750,7 @@ public class FcnLambdaValue extends Value implements FunctionValue, IFcnLambdaVa
                 }
               }
             }
-            values[idx++] = evalBody(c1);
+            values[idx++] = evalBody(c1, m); // sTLA+
           }
           fcnRcd = new FcnRcdValue(domain, values, false, cm);
         }

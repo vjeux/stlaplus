@@ -146,20 +146,25 @@ final class Frames {
   private static final Pattern MARK = Pattern.compile(Body.LATER + "\\d+");
   /** Locals without a value, or with that of an argument. */
   private final Set<String> names = new HashSet<>();
-  private static final Pattern LET = Pattern.compile("let (\\w+): (\\w+) = (.*?)(?:" + Body.LATER + "\\d+)?"), SET = Pattern.compile("(\\w+) = .*");
+  private static final Pattern LET = Pattern.compile("let (\\w+): (\\w+) = (.*?)(?:" + Body.LATER + "\\d+)?"),
+    /** A local gets a value, wherever that stands in the line: `a = f()`, or `if ({ a = f(); a }).r == 0 {` for `if ((a = f()) == null)`. A text in quotes can look like that, too: then the frame is only made in the other way. */ SET = Pattern.compile("(?<![\\w.])(\\w+) = ");
   private static final Set<String> NUMBERS = Set.of("i32", "i64", "bool", "u16", "i8", "i16", "f32", "f64", "u32");
   /** Whether a local can have a reference after a statement that it did not have before. */
   private boolean holds(Stm s) {
     for (List<Stm> b : s.blocks) for (Stm k : b) if (holds(k)) return true;
-    for (String l : s.heads) {
-      String t = l.strip();
-      Matcher x = LET.matcher(t);
-      if (x.matches()) {
-        if (NUMBERS.contains(x.group(2))) continue;
-        if (!x.group(3).equals(x.group(2) + ".null") && !x.group(3).equals(x.group(1))) return true;
-        names.add(x.group(1));
-      } else if ((x = SET.matcher(t)).matches() && names.contains(x.group(1))) return true;
+    for (String l : s.heads) if (holds(l)) return true;
+    return false;
+  }
+  private boolean holds(String l) {
+    if (remark(l)) return false;
+    String t = l.strip();
+    Matcher x = LET.matcher(t);
+    if (x.matches() && !NUMBERS.contains(x.group(2))) {
+      if (!x.group(3).equals(x.group(2) + ".null") && !x.group(3).equals(x.group(1))) return true;
+      names.add(x.group(1));
+      return false;
     }
+    for (x = SET.matcher(t); x.find(); ) if (names.contains(x.group(1))) return true;
     return false;
   }
   private void line(int depth, String s) { out.append("    ".repeat(depth)).append(s).append('\n'); }
@@ -177,6 +182,8 @@ final class Frames {
     if (s.attempt() && !in && unwinds(s)) { base = "base" + ++bases; line(depth, "let " + base + ": u32 = th.sp"); }
     for (int i = 0; i < s.heads.size(); i++) {
       plain(s.heads.get(i), has, in, loop, depth, base, opener);
+      // `if ((a = f()) != null) { ... }`: the block can make a frame, too, and so can the ones behind it, and nothing keeps `a` by then.
+      if ("th.enter".equals(opener) && holds(s.heads.get(i))) opener = "th.open";
       if (i >= s.blocks.size()) continue;
       List<Stm> b = s.blocks.get(i);
       if (base != null && i > 0) { bases_.push(base); write(b, has, in, loop, depth + 1, "th.begin"); bases_.pop(); } else write(b, has, in, s.loop() || s.once() ? has : loop, depth + 1, opener);

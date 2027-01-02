@@ -14,7 +14,11 @@ final class Share {
    * it has found the last time, and how much of that was counted here: that only changes in this class, and whoever changes it looks first whether there was a collection.
    */
   private long beside; private int rounds; private static boolean knows = true;
-  private void look() { if (knows) try { int r = Machine.rounds(); if (r != rounds) { rounds = r; vague = Machine.partly(); beside = Math.max(0, Machine.alive() - (used - lent) - spare); } } catch (LinkageError e) { knows = false; } }
+  private void look() { if (knows) try { int r = Machine.rounds(); if (r != rounds) { rounds = r; vague = Machine.partly(); beside = Math.max(0, Machine.alive() - (used - lent) - spare - stand); } } catch (LinkageError e) { knows = false; } }
+  /**
+   * Of that, TLC's objects that have to stay, see `Terms.stands`. Between two collections nobody else knows how many there are by now, and where hardly anything else is made, the next collection only comes when the heap is full.
+   */
+  private long stand; synchronized void stands(long n) { look(); stand += n; }
   /** Most collections leave out what is old, and count all of it as alive, also what nobody needs any more. Then `beside` is too large, and nobody knows by how much. */
   private boolean vague;
   /**
@@ -29,7 +33,7 @@ final class Share {
   private long limit() { return limit(later); }
   private long limit(long later) { if (LESS > 0) { if (++asks % LESS == 0 && less < 8) less++; return most - most / 8 * less; } return Blocks.BEYOND + objects(later); }
   /** The same for what stands in the heap, and for what the heap gives to the store. */
-  private long objects(long later) { look(); return Math.max(0, Blocks.HEAP / 8 * 7 - later - beside - beside / 8); }
+  private long objects(long later) { look(); long b = beside + stand; return Math.max(0, Blocks.HEAP / 8 * 7 - later - b - b / 8); }
   /** Whether `n` bytes more fit in. The store can have what lies beyond the heap, the values can't. */
   private boolean fits(long n, boolean store) { return fit(n, store) || sure() && fit(n, store); }
   private boolean fit(long n, boolean store) { return used + n <= Math.min(most, limit()) && (store || LESS > 0 || Blocks.BEYOND == 0 || used - lent + n <= objects(later)); }

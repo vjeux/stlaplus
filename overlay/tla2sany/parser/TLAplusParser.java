@@ -17,6 +17,8 @@ public class TLAplusParser implements tla2sany.st.SyntaxTreeConstants, ParseTree
 
   private tla2sany.output.SanyOutput out = new tla2sany.output.SilentSanyOutput();
   private boolean traced; // sTLA+: whether somebody gets the messages of `bpa` and `epa`
+  /** sTLA+: this reading doesn't count if there is any error: then another parser reads the same text, see `parse`. So nobody writes down here what is only for messages: where the parser is, what it was expecting, and which tokens it has looked for. */
+  private boolean draft;
 
   public TLAplusParser(tla2sany.output.SanyOutput out, byte[] sourceInput) {
     this(out, new java.io.ByteArrayInputStream(sourceInput));
@@ -26,7 +28,7 @@ public class TLAplusParser implements tla2sany.st.SyntaxTreeConstants, ParseTree
     this(sourceInput, java.nio.charset.StandardCharsets.UTF_8.name());
     this.out = out;
     this.traced = tla2sany.output.SimpleSanyOutput.heard(out, LogLevel.TRACE);
-    if (Plain.ON && !traced && !util.InternTable.twice) token_source.plain = new Plain.Scan(); // these messages name each token. And `Plain.Words` counts on it that one text has one string
+    if (Plain.ON && !traced && !util.InternTable.twice) { token_source.plain = new Plain.Scan(); draft = true; } // these messages name each token. And `Plain.Words` counts on it that one text has one string
   }
 
   public String[] dependencies() {
@@ -715,11 +717,13 @@ Operator lastOp;
   private final void bpa( String s) { // Beginning of Production Actions 
     addHeir( null );
     if (traced) this.out.log(LogLevel.TRACE, "Beginning %s", s);
+    if (draft) return; // sTLA+
     pushMsg( s, getToken(1) );
     expecting = emptyString;
   }
 
   private final void epa() {
+    if (draft) { Assert.check( popHeir(), EC.SANY_PARSER_CHECK_2); return; } // sTLA+
     popMsg();
     if (traced) this.out.log(LogLevel.TRACE, "Ending %s", msgStack[msgStackCurrentSize]);
     Assert.check( popHeir(), EC.SANY_PARSER_CHECK_2);
@@ -7372,18 +7376,22 @@ SyntaxTreeNode tn;
     if (first != null) {
       at = (i * KINDS + first.kind) * 2 + (junctionListCtx.isAboveCurrent(first.beginColumn) ? 1 : 0);
       final int k = known[at];
-      if (k != 0) { jj_la = xla - (k >> 1 & 1); jj_save(i, xla); return (k & 1) != 0; }
+      if (k != 0) { if (!draft) { jj_la = xla - (k >> 1 & 1); jj_save(i, xla); } return (k & 1) != 0; }
+      if (draft && first.next != null) { final int q = at * KINDS + first.next.kind, e = near[place(q)]; if (e >>> 1 == q) return (e & 1) != 0; }
     }
     far = false;
     jj_la = xla; jj_lastpos = jj_scanpos = token;
     boolean r;
     try { r = !jj_3(i); }
     catch(LookaheadSuccess ls) { r = true; }
-    finally { jj_save(i, xla); }
+    finally { if (!draft) jj_save(i, xla); }
     final int ahead = xla - jj_la;
-    if (at >= 0 && !far && ahead < 2) known[at] = (byte) (KNOWN | ahead << 1 | (r ? 1 : 0));
+    if (at >= 0 && !far) { if (ahead < 2) known[at] = (byte) (KNOWN | ahead << 1 | (r ? 1 : 0)); else if (ahead == 2) { final int q = at * KINDS + first.next.kind; near[place(q)] = q << 1 | (r ? 1 : 0); } }
     return r;
   }
+  /** The same if two tokens decide: the place, both kinds, the side of the first one, and the answer in the last bit. Another one can come to the same place later. No question has the number 0: that would be the first place with two tokens of kind 0, the end of the file. */
+  private static final int[] near = new int[1024];
+  private static int place(final int q) { return q * 0x9E3779B1 >>> 22; }
   private boolean jj_3(final int i) {
     switch (i) {
       case 0: return jj_3_1();
@@ -10286,7 +10294,7 @@ SyntaxTreeNode tn;
     jj_ntk = -1;
     if (token.kind == kind) {
       jj_gen++;
-      if (++jj_gc > 100) {
+      if (!draft && ++jj_gc > 100) { // sTLA+: `draft`
         jj_gc = 0;
         for (int i = 0; i < jj_2_rtns.length; i++) {
           JJCalls c = jj_2_rtns[i];

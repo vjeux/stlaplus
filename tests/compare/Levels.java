@@ -62,7 +62,8 @@ public class Levels {
             if ("again".equals(ASK)) { Errors x = new Errors(); sum = sum * 31 + (root.levelCheck(x) + "" + x).hashCode(); }
             else if (ASK != null && !ASK.equals("level")) sum = sum * 31 + first(graph, ids, Integer.parseInt(ASK) % 17).hashCode();
             if (ASK != null && !ASK.equals("level") && !ASK.equals("again")) { Random r = new Random(Integer.parseInt(ASK) * 1000003L + name.hashCode()); for (int k = 0; k < 40; k++) sum = sum * 31 + question(graph.get(ids.get(r.nextInt(ids.size()))), r.nextInt(17), r).hashCode(); }
-            if (ASK != null) for (int id : ids) sum = sum * 1000003 + level(graph.get(id)).hashCode();
+            // Names last: nobody has looked at a parameter that isn't used, so a question to it makes SANY's own check run, and everybody behind it would be asked too late.
+            if (ASK != null) for (int k = 0; k < 2; k++) for (int id : ids) if ((graph.get(id) instanceof FormalParamNode || graph.get(id) instanceof tla2sany.semantic.OpDeclNode) == (k == 1)) sum = sum * 1000003 + level(graph.get(id)).hashCode();
             if (!"level".equals(ASK)) for (int id : ids) sum = sum * 1000003 + levels(graph.get(id)).hashCode();
             n = ids.size();
           }
@@ -78,7 +79,7 @@ public class Levels {
     System.exit(0);
   }
 
-  static final String ASK = System.getProperty("ask");
+  static final String ASK = System.getProperty("ask"), OF = System.getProperty("of");
   static String level(ExploreNode n) { try { return n instanceof LevelNode ? "" + ((LevelNode) n).getLevel() : ""; } catch (RuntimeException e) { return e.getClass().getName(); } }
   static final int THREADS = Integer.getInteger("threads", 0);
   /** So many threads go through the definitions at the same time, each in another order, and ask each node for its level and some for more. What one of them hears doesn't depend on the others. */
@@ -95,6 +96,7 @@ public class Levels {
   }
   /** The first question of all: to the last definition that has parameters, and for 13 and 14 to the last one that has an operator as a parameter. Each kind of question has to work if nobody has asked anything before. */
   static String first(Hashtable<Integer, ExploreNode> graph, List<Integer> ids, int k) {
+    if (OF != null) { for (int i = ids.size() - 1; i >= 0; i--) if (graph.get(ids.get(i)).getClass().getSimpleName().equals(OF)) return question(graph.get(ids.get(i)), k, new Random(k)); return ""; }
     for (int i = ids.size() - 1; i >= 0; i--) {
       ExploreNode e = graph.get(ids.get(i)); if (!(e instanceof OpDefNode) || ((OpDefNode) e).getParams() == null) continue; OpDefNode d = (OpDefNode) e; FormalParamNode[] p = d.getParams();
       if (k != 13 && k != 14) { if (p.length > 0) return question(e, k, new Random(k)); continue; }

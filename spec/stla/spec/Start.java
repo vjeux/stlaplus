@@ -56,7 +56,7 @@ public final class Start {
   private long[] expect; private int at; private long generated;
   /** States that TLC's evaluator has generated before there was code, and how many of them were new. */ private long had; private int known; private long[] first = new long[0]; int known() { return known; }
   /** For the evaluator, if it has to make all of them after all: it gets on with those that it has not made yet. */
-  public IStateFunctor rest(IStateFunctor to) { return Few.behind(had, to); }
+  public IStateFunctor rest(IStateFunctor to) { return Few.behind(tool, had, to); }
   /** A new state that TLC has made; and for tests, whether it is the one of the code. */
   public void learn(TLCState s, long fp) { if (expect == null) { if (known == first.length) first = Arrays.copyOf(first, 2 * known + 16); first[known++] = fp; return; } if (at < expect.length && expect[at] == fp) at++; else throw new IllegalStateException("initial state " + (at + 1) + " of the code is another one than\n" + s); }
   /** For tests: TLC has come to its end. */
@@ -101,7 +101,7 @@ public final class Start {
 
   /** No form of a value has a place in the row at first, see `Pack`. If one needs it, all of them get one, and the states begin again. The code is the same, but for the layout. */
   private void make() {
-    if (make(false)) return; for (long[] x : free) Machine.free(x[0], x[1]); free.clear(); check = 0; crowd.over(); crowd = new Crowd(); made = 0; size = 0; rows.leave(); rows = null; test = new Code[4];
+    if (make(false)) return; for (long[] x : free) Machine.free(x[0], x[1]); free.clear(); check = 0; crowd.over(); crowd = new Crowd(); made = 0; size = 0; if (rows != null) rows.leave(); rows = null; test = new Code[4];
     if (!make(true)) throw new Late("no place for a value");
   }
   private boolean make(boolean forms) {

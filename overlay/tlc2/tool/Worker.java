@@ -617,8 +617,9 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 			if (x != null) { this.tlc.doNextEvalFailed(x.state, x.next, ec, name, (Exception) x.error); }
 		}
 	}
-	/** One record of the trace file: the place of the state before, its worker, and the fingerprint. */
+	/** One record of the trace file: the place of the state before, its worker, and the fingerprint. For a negative place, that of the last record, or -1 if there is none. */
 	private synchronized long[] step(final long place) throws IOException {
+		if (place < 0) { return new long[] { this.raf.getFilePointer() == 0L ? -1L : this.lastPtr }; }
 		this.raf.mark();
 		this.raf.seek(place);
 		final long[] r = { this.raf.readLongNat(), this.raf.readShortNat(), this.raf.readLong() };

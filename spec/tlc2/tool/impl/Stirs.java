@@ -97,16 +97,27 @@ final class Stirs implements ToolGlobals {
     while (left > 0) { final int i = todo[--left]; for (int k = 0; k < count[i]; k++) { final int u = users[i][k]; if (!stirs[u]) { stirs[u] = true; todo[left++] = u; } } }
   }
   /**
-   * All constants have their values now. `SymbolNode.solid`: a definition that has one is as good as this value: solid if nothing in it can change any more (`Itself`). Any other one is solid if it doesn't come to a variable, to something that can be noticed, or to something that isn't solid. So whatever can be noticed elsewhere in the specification doesn't matter for it.
+   * While the constants get their values, one after the other, definitions keep their answers, too. What `solids` says only holds until the next one has its value: that can be one that TLC keeps as it was written, and until then it was worked out each time. So it's asked anew after each value, by the first one who wants to know it. That costs something for each definition, and many
+   * constants are done sooner than that: so nobody asks before there were as many calls since the last value as there are definitions. Until then, each call has a number that is too large for any table (`Answers.EARLY`), and whoever asks comes to `early`. From then on it has its real one, or 0 if nobody can keep its answers, and doesn't come here any more until there is another value.
+   * Only one thread works out the constants. `calls`: these calls. `kept`: who has answers from this time; they have to go as soon as there is another value.
+   */
+  private int tries; private boolean known; private final List<Calls.Site> calls = new ArrayList<>(); private Answers kept;
+  final boolean early(final Calls.Site s, final Answers x) {
+    if (!known) { if (++tries < defs.size()) return false; solids(); known = true; } if (x == null) return false; calls.add(s); kept = x; final boolean b = s.d.solid; s.asked = b ? s.asked - Answers.EARLY : 0; return b;
+  }
+  /** Another definition has its value, or the tool is ready. */
+  final void valued() { tries = 0; known = false; for (final Calls.Site s : calls) s.asked = Answers.EARLY + s.d.asked; calls.clear(); if (kept != null) { kept.forget(); kept = null; } }
+  /**
+   * All constants have their values now, or as many as there are at this moment. `SymbolNode.solid`: a definition that has one is as good as this value: solid if nothing in it can change any more (`Itself`). Any other one is solid if it doesn't come to a variable, to something that can be noticed, or to something that isn't solid. So whatever can be noticed elsewhere in the specification doesn't matter for it.
    */
   final void solids() {
-    if (users == null) return; final int n = defs.size(); final int[] todo = new int[n + 1]; int left = 0; final boolean[] has = new boolean[n + 1];
+    final int n = defs.size(); final int[] todo = new int[n + 1]; int left = 0; final boolean[] has = new boolean[n + 1], weak = this.weak.clone();
     for (int i = 1; i <= n; i++) {
       final SymbolNode d = defs.get(i - 1); Object v = tool.glance(d); if (v != d && v instanceof OpDefNode) v = tool.steady(d); // if it isn't, `d` has the text of that definition
       if (v instanceof Value && !(v instanceof OpValue)) { has[i] = true; weak[i] = !Itself.settled((Value) v); } if (weak[i]) todo[left++] = i;
     }
     while (left > 0) { final int i = todo[--left]; for (int k = 0; k < count[i]; k++) { final int u = users[i][k]; if (!weak[u] && !has[u]) { weak[u] = true; todo[left++] = u; } } }
-    for (int i = 1; i <= n; i++) defs.get(i - 1).solid = !weak[i]; users = null; count = null;
+    for (int i = 1; i <= n; i++) defs.get(i - 1).solid = !weak[i];
   }
   /** The names of all LETs get their mark. */
   private void lets() { for (int k = 0; k < many; k++) lets(k, true); for (int k = 0; k < many; k++) if (stirs[where[k]] || hands[where[k]] && !tame) lets(k, false); }

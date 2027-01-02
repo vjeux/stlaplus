@@ -308,7 +308,8 @@ public class DiskStateQueue extends StateQueue {
 			this.deqBuf[i].read(vis);
 		}
 		vis.close();
-		this.written.put(0L, this.enqIndex > 0 ? this.enqBuf[this.enqIndex - 1].uid : Long.MAX_VALUE); // sTLA+: all states that wait come from the disk
+		// sTLA+: all states that wait come from the disk, but none that is found from now on. If the page that is written is empty, the last one that waits is in the page that is read.
+		this.written.put(0L, this.enqIndex > 0 ? this.enqBuf[this.enqIndex - 1].uid : this.deqIndex < this.deqBuf.length ? this.deqBuf[this.deqBuf.length - 1].uid : -1L);
 		File file = new File(this.filePrefix + Integer.toString(this.lastLoPool));
 		boolean canRead = (this.lastLoPool < this.hiPool);
 		this.start(); // sTLA+

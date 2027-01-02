@@ -32,7 +32,7 @@ final class Calls implements ToolGlobals {
   static final class Site extends Known {
     final Expr body, a1, a2, a3; final FormalParamNode p1, p2, p3; final int h1, h2, h3; /** The symbols of those that are only names: then nobody has to look at the argument itself. */ final Object n1, n2, n3; /** How many expressions TLC counts before the body begins, for those that only have to be looked up: these three together with the call. */ final int k1, k2, k3; final OpDefNode d; final FormalParamNode[] formals; final Expr[] args; final int[] first;
     Site(final Tool t, final OpDefNode d, final Expr[] args) { this.d = d; this.formals = d.getParams(); this.args = args; this.first = Calls.first(t, d); this.body = Expr.of(d.getBody()); final int n = args.length; a1 = n > 0 ? args[0] : null; a2 = n > 1 ? args[1] : null; a3 = n > 2 ? args[2] : null; p1 = n > 0 ? formals[0] : null; p2 = n > 1 ? formals[1] : null; p3 = n > 2 ? formals[2] : null; h1 = n > 0 ? first[0] : 0; h2 = n > 1 ? first[1] : 0; h3 = n > 2 ? first[2] : 0; n1 = name(a1); n2 = name(a2); n3 = name(a3); k1 = 1 + costs(a1, h1); k2 = costs(a2, h2); k3 = costs(a3, h3); this.asked = Answers.number(t, d); }
-    /** 0, or the number of the definition if its last answers are kept, see `Answers`. */ final int asked;
+    /** 0, or the number of the definition if its last answers are kept, see `Answers`. It only changes while the constants get their values, see `Stirs.early`. */ int asked;
     private static Object name(final Expr a) { return a != null && a.form == Forms.NAME ? a.held : null; }
     private static int costs(final Expr a, final int h) { return a != null && h != LATER ? a.count : 0; }
   }

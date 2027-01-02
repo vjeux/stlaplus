@@ -18,13 +18,13 @@ final class Alone {
   private Alone(Questions q, Questions.Work w, Code c) { this.q = q; work = w; code = c; }
   /** Null if there is no such code. */
   static Alone of(Questions q, Questions.Work w, Engine.Part p) {
-    boolean early = q.quiet.early; q.quiet.early = w.early; int o = Run.doing(Run.MAKING);
+    int o = Run.doing(Run.MAKING);
     try {
       int in = Questions.INPUTS; Code c = q.engine.extra(new V[tlc2.tool.TLCState.Empty.getVars().length], in, () -> { q.engine.comp.code.fix(w.fixed); p.write(); }); if (c == null) { w.open = "no code: " + q.engine.none; return null; }
       Clean.drop(c); Alone r = new Alone(q, w, c); r.slots = c.regs;
       if (Run.MACHINE > 0) try { Mach m = new Mach(c); r.at = Machine.code(m.code()); r.slots = c.slots; } catch (LinkageError e) { }
       return r;
-    } catch (Terms.Full e) { throw e; } catch (IllegalStateException e) { Run.slip(e, "while code was made"); w.open = "no code: " + e; return null; } catch (RuntimeException | StackOverflowError e) { Run.mine(e); w.open = "no code: " + e; return null; } finally { q.quiet.early = early; Run.doing(o); }
+    } catch (Terms.Full e) { throw e; } catch (IllegalStateException e) { Run.slip(e, "while code was made"); w.open = "no code: " + e; return null; } catch (RuntimeException | StackOverflowError e) { Run.mine(e); w.open = "no code: " + e; return null; } finally { Run.doing(o); }
   }
   long of(long[] w) {
     long[] r = free.poll(); if (r == null) r = new long[slots]; System.arraycopy(w, 0, r, 1, work.n); runs++; boolean ok = false; long k = 0;

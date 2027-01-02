@@ -32,6 +32,8 @@ final class Pure {
   boolean ends;
   /** Whether something in what was looked at can warn. */
   boolean warns;
+  /** Whether something in it goes through a set as TLC holds it at that moment, see `QuietTool.folds`: once somebody has listed the set, it can give something else for the same state. */
+  boolean folds;
   /** Whether TLCGet("level") is as good as any other expression: it only depends on the state, but not on its values alone. */
   boolean level;
 
@@ -48,7 +50,7 @@ final class Pure {
     if (v instanceof LazyValue) { LazyValue z = (LazyValue) v; return !seen.add(z) || of1(z.expr) && all1(z.con); }
     if (v instanceof OpDefNode) return operator((OpDefNode) v);
     if (prints && QuietTool.prints(v) || again && QuietTool.writes(v)) return true;
-    if (v instanceof OpValue) return QuietTool.pure(v) && !(v instanceof OpLambdaValue);
+    if (v instanceof OpValue) { folds |= QuietTool.folds(v); return QuietTool.pure(v) && !(v instanceof OpLambdaValue); }
     if (still && v instanceof Value && !Compiler.plain((Value) v)) { Value s = v instanceof UserValue ? tlc2.value.impl.Filled.range((Value) v) : (Value) v; return tlc2.value.impl.Filled.own((Value) v) && (s == null || Compiler.plain(s)); }
     return v instanceof Value ? done((Value) v) : v instanceof OpDeclNode || v instanceof FormalParamNode; // a variable, too: see `Held`. But not the name of a theorem or an assumption, whose formula nobody here has looked at
   }

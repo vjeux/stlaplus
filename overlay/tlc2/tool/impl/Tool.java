@@ -217,7 +217,7 @@ public abstract class Tool
       super(specDir, specFile, configFile, resolver, mode, params);
       this.steadies = this.getSpecProcessor().steadies.isEmpty() ? null : this.getSpecProcessor().steadies; this.early = null;
 
-      this.toolMode = mode;
+      this.toolMode = mode; this.valued(); // sTLA+: to be sure. No case is known where that matters: nothing has got a value since the last time, and each call is looked at once more
       if (mode != Mode.MC_DEBUG) this.close(); else { this.settled = false; this.calm = false; } if (this.stirs != null && this.settled) this.stirs.solids(); this.stirs = null; // sTLA+: the debugger shows all names
       this.only = alone(); this.swift = this instanceof FastTool && !coverage && mode != Mode.MC_DEBUG; this.young = false; if (this.swift) Forms.ready(); // sTLA+
 		// set variables to the static filed in the state
@@ -302,8 +302,8 @@ public abstract class Tool
   /** sTLA+: for `Answers`: whether expressions are counted now; and counts so many for an answer that is there already, as if it had been worked out. False if somebody has to look at the number on the way. */
   final boolean counted() { return this.counts; }
   final boolean costs(final int n) { return !this.counts || n >= 0 && this.passed(n); }
-  /** sTLA+: whether definitions may keep their last answers: somebody has looked at all of them, and they have the values that they keep. For each single one, `SymbolNode.solid` says whether something in it can be noticed. */
-  final boolean keeps() { return this.settled && !this.young && this.swift && !this.guests && KEEPS; }
+  /** sTLA+: whether definitions may keep their last answers: somebody has looked at all of them. While the constants get their values, that only goes for one value to the next, see `Stirs.early`. For each single one, `SymbolNode.solid` says whether something in it can be noticed. */
+  final boolean keeps() { return this.settled && this.swift && !this.guests && KEEPS; }
   static final boolean KEEPS = !"false".equals(System.getProperty("stla.answers")); Answers answers;
   public final long most() { return this.most; }
   /** `n`: how many there were until now, and `most`: after how many somebody has to stop. */
@@ -331,7 +331,7 @@ public abstract class Tool
   /**
    * sTLA+: `eval` for a part of an expression. In `FastTool` without -coverage, `eval`, `evalImpl` and `evalAppl` only hand it on, and each of them is a call with nine arguments. So the evaluator calls itself, and a number or a string stands in its node.
    */
-  @Here final Value part(final SemanticNode e, final Context c, final Moment m) { return this.swift() ? this.go(Expr.of(e), c, m) : this.eval(e, c, m.s0, m.s1, m.control, m.cm); }
+  @Here public final Value part(final SemanticNode e, final Context c, final Moment m) { return this.swift() ? this.go(Expr.of(e), c, m) : this.eval(e, c, m.s0, m.s1, m.control, m.cm); }
   /** sTLA+: whether expressions are worked out by their forms: not with -coverage, and not any more as soon as the user has a class of his own that extends a value, see `Foreign`. */
   @Here final boolean swift() { return this.swift && !tlc2.value.impl.Foreign.any; }
   /**
@@ -355,7 +355,8 @@ public abstract class Tool
   @Here final Value simple(final Expr p, final Context c) { final int k = p.form; return k == Forms.NAME || k == Forms.AT ? c.near(p.held) : k == Forms.FIELD ? this.path(p, c) : k >= Forms.VALUE && k <= Forms.CONSTANT || k == Forms.FIRM ? p.value : null; } // 0 if a context has got the name of a constant since then: its value doesn't count any more
   /** a.b for a name a: all that this needs stands in the node itself. And a.b.c, a.b.c.d, and the same for f[x].b.c. */
   @Jump private final Value path(final Expr e, final Context c) { final Object n = e.also; if (n != null) return this.field(e, c.near(n)); final Forms.Path p = (Forms.Path) e.known; return p == null ? null : this.fields(p, c.near(p.name)); }
-  private final Value partOf(final Expr e, final Context c) { final Forms.Path p = (Forms.Path) e.known; return p == null ? null : this.fields(p, p.base.way == Forms.ENTRY ? this.entry(p.base, c) : this.entry2(p.base, c)); }
+  /** A function of its own, so that `there` only jumps: everybody who looks at a name goes through it. In 1.56.0 Clang had built this one into it. */
+  @Apart private final Value partOf(final Expr e, final Context c) { final Forms.Path p = (Forms.Path) e.known; return p == null ? null : this.fields(p, p.base.way == Forms.ENTRY ? this.entry(p.base, c) : this.entry2(p.base, c)); }
   /** Whether the nodes write down where a field was in the last record, and whether a record that isn't sorted can be read without a lock. With an operator of the user's nobody does: it can give a record that has a field twice, and TLC takes the first one. That is known before anything is worked out, so nobody asks for it at each r.f, see `Expr.NOWHERE`. */
   private static boolean alone() { return TLCGlobals.alone() && !tlc2.value.impl.Claims.brings; }
   private final Value field(final Expr e, final Value v) {
@@ -453,11 +454,13 @@ public abstract class Tool
       case Forms.DOMAIN: return this.domain(e, c, m);
       case Forms.EACH: return Loops.each(this, e, c, m);
       case Forms.COPY: return this.copy(e, c, m);
-      case Forms.OPERATOR: return this.operator(e, c, m); case Forms.HANDS: return this.hands(e, c, m); case Forms.METHOD: return this.method(e, c, m); case Forms.TABLE: return Merge.of(this, e, c, m);
+      case Forms.OPERATOR: return this.operator(e, c, m); case Forms.HANDS: return this.hands(e, c, m); case Forms.METHOD: return this.method(e, c, m); case Forms.TABLE: return this.table(e, c, m);
       case Forms.FUNCTION: return Loops.function(this, e, c, m); case Forms.SETS: return Loops.sets(this, e, c, m); case Forms.CHOOSE: return Loops.choose(this, e, c, m);
       default: return this.other(e, c, m);
     }
   }
+  /** sTLA+: a long row of functions. `Merge` reads an option when it begins, so whoever calls it first asks whether it has begun. That is a call, and with it `form` would need a frame for every expression there is: so it stands here. */
+  @Apart private final Value table(final Expr e, final Context c, final Moment m) { return Merge.of(this, e, c, m); }
   @Apart private final void look(final Expr e) { Forms.look(this, e); }
   /** sTLA+: nobody has looked at this node yet. `Operators` also works while the constants get their values, and then nobody may count on them. */
   @Apart private final Value learn(final Expr e, final Context c, final Moment m) { if (!this.swift()) return this.eval(e.node, c, m.s0, m.s1, m.control, m.cm); if (e.form == 0 && Forms.first(e)) return this.fresh(e, c, m); Forms.look(this, e); return this.form(e, c, m); }
@@ -596,7 +599,7 @@ public abstract class Tool
   @Apart private final Value call(final Expr e, final Context c, final Moment m) {
     final Calls.Site s = (Calls.Site) e.known; if (!this.once(c, m)) return this.appl((OpApplNode) e.node, c, m); this.tick();
     final Expr[] l = s.args; if (l.length == 0) return this.go(s.body, base(c), m); if (this.loud) return this.go(s.body, this.call(s.d, (OpApplNode) e.node, c, m), m);
-    if (c.isOpen()) { Context c1 = c.seen(); for (int i = 0; i < l.length; i++) { final Value v = this.first(l[i], s.first[i], c, m); c1 = v != null ? c1.with(s.formals[i], v) : c1.with(s.formals[i], Calls.given(this, l[i], c, m)); } return this.go(s.body, c1, m); } // in an instance, the body also sees what that has put in place of constants and variables
+    if (c.isOpen()) { final Context seen = c.seen(); Context c1 = seen; for (int i = 0; i < l.length; i++) { final Value v = this.first(l[i], s.first[i], c, m); c1 = v != null ? c1.with(s.formals[i], v) : c1.with(s.formals[i], Calls.given(this, l[i], c, m)); } return s.asked != 0 ? Answers.within(this, s, c1, seen, m) : this.go(s.body, c1, m); } // in an instance, the body also sees what that has put in place of constants and variables
     Context c1 = this.first(s.formals[0], l[0], s.first[0], c, m); for (int i = 1; i < l.length; i++) c1 = this.next(c1, s.formals[i], l[i], s.first[i], c, m); return this.go(s.body, c1, m);
   }
   /** sTLA+: an operator in Java, see `Forms.METHOD`: what `OpValue.eval` does. An operator that is an argument looks for its names in this chain. */
@@ -747,6 +750,10 @@ public abstract class Tool
   public final Object glance(final SymbolNode n) { return Later.glance(this, n, toolId); }
   /** sTLA+: what is known since the constants began; null afterwards. No first value: see `young`. */
   private Stirs stirs;
+  /** sTLA+: another definition has its value now, or the tool is ready: whatever somebody has kept since the last one may not hold any more. */
+  final void valued() { if (this.stirs != null) this.stirs.valued(); }
+  /** sTLA+: while the constants get their values: whether `x` can keep the answers for this call until the next one has its value. */
+  final boolean early(final Calls.Site s, final Answers x) { return this.stirs != null && this.stirs.early(s, x); }
   private final void close(final ModuleNode[] files, final tla2sany.modanalyzer.SpecObj spec) {
     final ModuleNode[] all = modules(Stirs.own(files, spec)); // nobody comes to the other ones before the search is over. While the constants get their values, that only saves time: everything is looked at once more when the tool is ready
     // On purpose, this one asks for all modules: a class of the user's can have an operator for TLC or TLCExt. No case is known where that matters for those that TLC has only brought along.
@@ -2437,6 +2444,11 @@ public abstract class Tool
   	return this.eval(expr1.getBody(), c1, s0, s1, control, cm);
   }
   
+  /** sTLA+: `getOpContext` for the name of a theorem: `P(Succ)!Lemma` with `P(Succ) == INSTANCE M`. An argument whose value is there already goes along as that, as for an instance, see `Calls.constant`. Without it, nobody could say with which graph the definitions of M are asked, see `Answers.Frame`. */
+  private final Context named(final ThmOrAssumpDefNode d, final ExprOrOpArgNode[] args, final Context c) {
+    final FormalParamNode[] formals = d.getParams(); Context c1 = c; for (int i = 0; i < args.length; i++) { final Value there = Calls.constant(this, args[i], c); c1 = c1.cons(formals[i], there != null ? there : this.getVal(args[i], c, true, toolId)); } return c1;
+  }
+
   @ExpectInlined
   private final Value evalImplOpArgKind(OpArgNode expr1, Context c, TLCState s0, TLCState s1, final int control, final CostModel cm) {
   	SymbolNode opNode = expr1.getOp();
@@ -2634,8 +2646,7 @@ public abstract class Tool
 //                         + opNode.getName() + "'. \nUse `" + opNode.getName()
 //                         + "!:' instead.\n" +expr);
             ThmOrAssumpDefNode opDef = (ThmOrAssumpDefNode) val ;
-            Context c1 = this.getOpContext(opDef, args, c, true);
-            return this.part(opDef.getBody(), c1, m);
+            return this.part(opDef.getBody(), this.swift() && args.length > 0 ? this.named(opDef, args, c) : this.getOpContext(opDef, args, c, true), m); // sTLA+
           }
           else {
 				if (!EvalControl.isEnabled(control) && EvalControl.isPrimed(control) && opNode instanceof OpDeclNode) {

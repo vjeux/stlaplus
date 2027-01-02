@@ -284,6 +284,9 @@ public final class Context implements Iterator<Context> {
 		return this.next;
 	}
 
+	/** sTLA+: the value of its name if it is there already, else null: nobody has worked it out yet, or it stands for an operator. */
+	public final Value there() { return this.now; }
+
 	public final SymbolNode getName() {
 		return name;
 	}

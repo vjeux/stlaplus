@@ -102,14 +102,15 @@ final class Compiler implements ToolGlobals {
     this.tool = tool; this.kept = kept; this.terms = terms; this.forms = forms; this.quiet = new QuietTool(tool); this.id = tool.getId(); rings = new Rings(tool); q = new Questions(terms, quiet, kept);
     tops();
     // Whether operators in Java go through sets as TLC holds them has to be known before the first question.
-    try {
-      for (Action a : tool.getActions()) reaches(a); for (Action a : tool.getInvariants()) reaches(a); for (Action a : tool.getImpliedActions()) reaches(a);
-      for (ExprNode e : tool.getModelConstraints()) uses(e); for (ExprNode e : tool.getActionConstraints()) uses(e); if (tool.getViewSpec() != null) uses(tool.getViewSpec());
+    boolean seen = false; try {
+      // What TLC also asks about a state outside of the constraints comes first: nobody looks at a definition twice. The actions have the expression for a value of the next state, and not its number.
+      for (ExprNode e : tool.getModelConstraints()) uses(e); for (ExprNode e : tool.getActionConstraints()) uses(e); for (Action a : tool.getInvariants()) reaches(a); for (Action a : tool.getImpliedActions()) reaches(a); for (Action a : tool.getImpliedInits()) reaches(a); seen = q.folds;
+      for (Action a : tool.getActions()) reaches(a); if (tool.getViewSpec() != null) uses(tool.getViewSpec());
       // The initial predicate has tests, too, and so have temporal properties.
-      boolean f = q.folds; for (Action a : tool.getTemporals()) reaches(a); for (Action a : tool.getImpliedTemporals()) reaches(a); for (Action a : tool.getImpliedInits()) reaches(a); for (int i = 0; i < tool.getInitStateSpec().size(); i++) reaches(tool.getInitStateSpec().elementAt(i)); q.folds = f;
+      boolean f = q.folds; for (Action a : tool.getTemporals()) reaches(a); for (Action a : tool.getImpliedTemporals()) reaches(a); for (int i = 0; i < tool.getInitStateSpec().size(); i++) reaches(tool.getInitStateSpec().elementAt(i)); q.folds = f;
       ahead();
-    } catch (RuntimeException | StackOverflowError e) { Run.mine(e); q.folds = q.finite = true; ahead = true; uses.clear(); } finally { ready = true; }
-    early = tool.getModelConstraints().length + tool.getActionConstraints().length > 0 || Keys.symmetric(tool); Written w = q.odd || q.finite ? new Written(tool) : null; written = q.odd ? w : null; boolean all = q.finite && w.knows(); for (ExprOrOpArgNode[] x : finites) all &= w.looked(x); if (all) { known_ = w; q.finite = w.sees; } lists = !q.finite && !q.strange && (written == null || !written.early) && Exact.always(tool) && tlc2.TLCGlobals.expand && tool.getViewSpec() == null;
+    } catch (RuntimeException | StackOverflowError e) { Run.mine(e); seen = q.folds = q.finite = true; ahead = true; uses.clear(); } finally { ready = true; }
+    boolean outside = tool.getModelConstraints().length + tool.getActionConstraints().length > 0; raw = outside && seen; early = outside || Keys.symmetric(tool); Written w = q.odd || q.finite ? new Written(tool) : null; written = q.odd ? w : null; boolean all = q.finite && w.knows(); for (ExprOrOpArgNode[] x : finites) all &= w.looked(x); if (all) { known_ = w; q.finite = w.sees; } lists = !q.finite && !q.strange && (written == null || !written.early) && Exact.always(tool) && tlc2.TLCGlobals.expand && tool.getViewSpec() == null;
   }
   /**
    * TLC keeps a function as it was written if its domain has no list, such as S \\X T, also in a state. For the fingerprint it works out all of its values and keeps them beside it. From then on it does the same with it as with any other function, but for these things:
@@ -585,23 +586,23 @@ final class Compiler implements ToolGlobals {
     if (!lists || plain(v)) return v;
     if (v instanceof V.Lam) {
       V.Lam f = (V.Lam) v; if (f.self != null) return v; // Who goes through its domain before the fingerprint, in a state outside of the constraints, takes the members in the order that they have without a list.
-      if (q.folds) for (V d : f.doms) if (open(d) && !(d instanceof V.Other && Questions.steady(((V.Other) d).v))) return v;
+      if (raw) for (V d : f.doms) if (open(d) && !(d instanceof V.Other && Questions.steady(((V.Other) d).v))) return v;
       V r = all(f); if (arguments(f) > 1 && !(r instanceof V.Fcn)) { if (!Terms.READS) return v; code.need(code.op(Code.LT, code.constant(0), code.parts(box(r))), "a function of several arguments that has none"); } return finished(r);
     }
-    if (v instanceof V.Open) { V r = values(v); return r == v ? way((V.Open) v) : finished(r); }
+    if (v instanceof V.Open) { V r = values(v); return r == v ? way((V.Open) v, x -> x) : finished(r); }
     if (v instanceof V.Fcn) { V.Fcn f = (V.Fcn) v; V[] l = f.vals.clone(); for (int i = 0; i < l.length; i++) l[i] = finished(l[i]); return new V.Fcn(f.kind, f.dom, l); }
     return v;
   }
   /** The same for an IF with such a function on one way: each way by itself. TLC has worked out the condition and one of the two already, and now it needs all values of that one. */
-  private V way(V.Open o) {
+  private V way(V.Open o, java.util.function.UnaryOperator<V> then) {
     if (o.of != null || BuiltInOPs.getOpCode(o.expr.getOperator().getName()) != OPCODE_ite) return o; ExprOrOpArgNode[] a = o.expr.getArgs(); V[] r = {null}; boolean k = keep; keep = o.control != EvalControl.Clear;
-    try { return code.attempt(() -> r[0] = choose(truth(a[0], o.scope, o.s0, o.s1), () -> finished(eval(a[1], o.scope, o.s0, o.s1)), () -> finished(eval(a[2], o.scope, o.s0, o.s1)))) ? r[0] : o; } finally { keep = k; }
+    try { return code.attempt(() -> r[0] = choose(truth(a[0], o.scope, o.s0, o.s1), () -> then.apply(finished(eval(a[1], o.scope, o.s0, o.s1))), () -> then.apply(finished(eval(a[2], o.scope, o.s0, o.s1))))) ? r[0] : o; } finally { keep = k; }
   }
   /** How many arguments a function has, a tuple of names counts as one. */
   private static int arguments(V.Lam f) { FormalParamNode[][] p = f.expr.getBdedQuantSymbolLists(); boolean[] split = f.expr.isBdedQuantATuple(); int n = 0; for (int i = 0; i < p.length; i++) n += split[i] ? 1 : p[i].length; return n; }
   /** A value for a state in which TLC keeps something as it was written: that gets its number here, see `Terms.kept`. */
   private V stored(V v, Shape s) {
-    if (plain(v)) return v; if (s != null && s.kind == Shape.ANY) return new V.Any(sieved(v) ? q.sieve(this, "kept", Questions.KEPT, l -> apart(l[0]), (V.Filter) v) : q.ask(this, "kept", Questions.KEPT, l -> apart(l[0]), v));
+    if (plain(v)) return v; if (s != null && s.kind == Shape.ANY && v instanceof V.Open) { V r = way((V.Open) v, x -> stored(x, s)); if (r != v) return r; } if (s != null && s.kind == Shape.ANY) return new V.Any(sieved(v) ? q.sieve(this, "kept", Questions.KEPT, l -> apart(l[0]), (V.Filter) v) : q.ask(this, "kept", Questions.KEPT, l -> apart(l[0]), v));
     if (v instanceof V.Fcn && s != null && s.kind == Shape.FCN && ((V.Fcn) v).kind == s.form && V2.same(((V.Fcn) v).dom, s.list)) { V.Fcn f = (V.Fcn) v; V[] l = f.vals.clone(); for (int i = 0; i < l.length; i++) l[i] = stored(l[i], s.parts[i]); return new V.Fcn(f.kind, f.dom, l); }
     throw ask("a value that TLC does not list", true);
   }
@@ -614,11 +615,16 @@ final class Compiler implements ToolGlobals {
     Terms t = terms.viewed ? null : terms;
     if (t != null && !tlc2.value.impl.Filled.still(v, t::own) && !(v instanceof Enumerable && more(v, Terms.WRITTEN_MOST))) {
       // Constraints look at it before the fingerprint, and what TLC sorts away then is still there for them. Where there are none, nobody does: the rest of the action has the expression, not this value. Then TLC does not have to work it out once more, which can take long.
-      if (early && Questions.loses(v, t)) throw ask("a set with equal members that are not the same"); v.fingerPrint(tlc2.util.FP64.New());
+      if (raw) throw ask("a set of a state as it was written"); if (early && Questions.loses(v, t)) throw ask("a set with equal members that are not the same"); v.fingerPrint(tlc2.util.FP64.New());
     }
     try { return fresh(v, false, t == null ? null : t::own); } catch (Code.Ask e) { return v; }
   }
   /** Whether somebody looks at a next state before TLC takes its fingerprint. With symmetry TLC sorts what it has permuted, and nobody has found a case where that shows. */ private final boolean early;
+  /**
+   * Whether an operator in Java can go through a set of a state before TLC has listed it: in a constraint, or in an invariant or a property for a state outside of the constraints. For those a set such as `msgs \cup [from : {p}, to : S]` still is what was written, and one member can come twice. Its number stands for the list. So such a set gets none when it comes into a state,
+   * and TLC does the step. That doesn't show with a list, or if the members come in order and each once, see `Filled.still`.
+   */
+  final boolean raw;
   /** What TLC takes the fingerprint of, where that is not the state; null if it is. */
   Keys keys;
   /** The word of the view of a state. TLC has sorted all values by then. */
@@ -3660,14 +3666,14 @@ final class Compiler implements ToolGlobals {
   private V java(OpValue m, OpApplNode e, Scope c, V[] s0, V[] s1, int want) {
     if (QuietTool.gets(m)) { V l = level(e, c, s0, s1); if (l != null) return l; }
     if (QuietTool.writes(m)) { V t = text((MethodValue) m, e, c, s0, s1); if (t != null) return t; }
-    if (!QuietTool.pure(m)) throw ask("the method " + QuietTool.method(m), true);
+    if (!QuietTool.pure(m) || QuietTool.made(m)) throw ask("the method " + QuietTool.method(m), true);
     boolean end = intoForm; intoForm = false; ExprOrOpArgNode[] args = e.getArgs(); boolean ops = false; for (ExprOrOpArgNode x : args) ops |= x instanceof OpArgNode;
     if (!(m instanceof MethodValue)) { if (!QuietTool.evaluates(m) || args.length != 1) throw ask("an operator in Java"); }
     {
       V t = tried(e, c, s0, s1); if (t != null) return t;
       V[] a = new V[args.length]; for (int i = 0; i < a.length; i++) if (!(args[i] instanceof OpArgNode)) a[i] = eval(args[i], c, s0, s1);
       if (ops) {
-        V[] r = {null}; if (m instanceof MethodValue && !quiet.early && code.attempt(() -> r[0] = steps(QuietTool.method(m), args, a, c, s0, s1))) return r[0];
+        V[] r = {null}; if (m instanceof MethodValue && code.attempt(() -> r[0] = steps(QuietTool.method(m), args, a, c, s0, s1))) return r[0];
         List<SemanticNode> n = new ArrayList<>(); List<V> v = new ArrayList<>(); for (int i = 0; i < a.length; i++) if (a[i] != null) { n.add(args[i]); v.add(a[i]); } return recalled(e, c, s0, s1, want, ask("an operator as an argument"), n.toArray(new SemanticNode[0]), v.toArray(new V[0]));
       }
       if (!(m instanceof MethodValue)) return evaluated(a[0], m);

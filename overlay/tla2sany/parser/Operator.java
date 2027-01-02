@@ -17,7 +17,7 @@ public class Operator implements tla2sany.st.SyntaxTreeConstants {
   public int Associativity;
   public int Fix;
 
-  private static Operator voidOperator = null;
+  private static volatile Operator voidOperator = null; // sTLA+: volatile
 
   /** sTLA+: what `Operators.getMixfix` has answered for this one, and `InternTable.turn` from that moment. */
   Mixfix mixfix;
@@ -25,7 +25,8 @@ public class Operator implements tla2sany.st.SyntaxTreeConstants {
   
   // SZ Apr 16, 2009: changed to a method in order to avoid the usage
   // of the unique string in the class loading time 
-  public synchronized static Operator VoidOperator()
+  public static Operator VoidOperator() { final Operator o = voidOperator; return o != null ? o : makeVoidOperator(); } // sTLA+: without the lock if it is there
+  private synchronized static Operator makeVoidOperator()
   {  
       if (voidOperator == null) 
       {

@@ -27,6 +27,12 @@ public class Release {
     return s;
   }
   static void copy(Path a, Path b, Pattern which) throws IOException { try (var s = Files.list(a)) { for (Path p : (Iterable<Path>) s::iterator) if (Files.isRegularFile(p) && which.matcher(p.getFileName().toString()).matches()) Files.copy(p, b.resolve(p.getFileName().toString()), StandardCopyOption.REPLACE_EXISTING); } }
+  /** For each thread a folder with all modules, and their names. To copy them for each model took most of the time of this check. */
+  static final ThreadLocal<Path> FOLDER = new ThreadLocal<>(); static final Set<String> modules = new HashSet<>(); static final List<Path> folders = Collections.synchronizedList(new ArrayList<>());
+  static Path folder(Path models) throws IOException { Path d = FOLDER.get(); if (d == null) { d = Files.createTempDirectory("rel"); folders.add(d); copy(models, d, MODULES); FOLDER.set(d); } return d; }
+  static final Pattern MODULES = Pattern.compile(".*\\.(tla|class)");
+  /** Only the modules stay. */
+  static void clean(Path d) { File[] l = d.toFile().listFiles(); if (l != null) for (File g : l) if (!modules.contains(g.getName())) kill(g); }
   static void kill(File f) { File[] l = f.listFiles(); if (l != null) for (File g : l) kill(g); f.delete(); }
 
   /** The lines that do not depend on the time, the machine or the folder. */
@@ -94,15 +100,15 @@ public class Release {
     ExecutorService x = Executors.newFixedThreadPool(a.length > 5 ? Integer.parseInt(a[5]) : 4);
     Map<String, Future<String>> f = new TreeMap<>();
     Set<String> without = new TreeSet<>();
+    try (var s = Files.list(models)) { for (Path p : (Iterable<Path>) s::iterator) if (Files.isRegularFile(p) && MODULES.matcher(p.getFileName().toString()).matches()) modules.add(p.getFileName().toString()); }
     try (var s = Files.list(models)) {
       for (Path p : (Iterable<Path>) s.filter(q -> q.toString().endsWith(".cfg"))::iterator) {
         String n = p.getFileName().toString().replace(".cfg", "");
         if (n.equals("RecDeep")) continue;
         if (!Files.exists(answers.resolve(n + ".end")) || Files.readAllLines(answers.resolve(n + ".end"), BYTES).get(1).equals("LATE")) { without.add(n); continue; }
         f.put(n, x.submit(() -> {
-          Path d = Files.createTempDirectory("rel");
+          Path d = folder(models); // a class of the user's own stands beside the module
           try {
-            copy(models, d, Pattern.compile(".*\\.(tla|class)")); // a class of the user's own stands beside the module
             Files.copy(p, d.resolve(n + ".cfg"));
             int[] c = new int[1];
             // The options that the answers were made with.
@@ -120,7 +126,7 @@ public class Release {
             for (int i = 0; i < Math.max(u.size(), v.size()); i++) { String q = i < u.size() ? u.get(i) : "(end)", r = i < v.size() ? v.get(i) : "(end)"; if (!q.equals(r)) return "line " + (i + 1) + " is\n    " + r + "\n  and not\n    " + q; }
             Files.delete(out.resolve(n + ".txt"));
             return null;
-          } finally { kill(d.toFile()); }
+          } finally { clean(d); }
         }));
       }
     }
@@ -131,7 +137,7 @@ public class Release {
       if (r == null) same++; else say(false, e.getKey() + ": " + r);
     }
     if (!without.isEmpty()) System.out.println("without an answer from Java, not looked at: " + String.join(" ", without));
-    x.shutdown();
+    x.shutdown(); for (Path d : folders) kill(d.toFile());
     say(same == f.size() && same > 0, same + " of " + f.size() + " models as TLC in Java on Windows");
     System.out.println(bad == 0 ? "This archive is right." : "THIS ARCHIVE MUST NOT BE PUBLISHED: " + bad + " wrong");
     System.exit(bad == 0 ? 0 : 1);

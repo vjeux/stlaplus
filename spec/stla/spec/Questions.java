@@ -275,7 +275,8 @@ final class Questions {
   /** `-Dstla.compile.soon=N`, for tests: a question has its code after so many answers of TLC's evaluator. Then many more of them come to it, also where several workers ask. */
   private static final int SOON = Integer.getInteger("stla.compile.soon", -1);
   final class Work extends Terms.Question {
-    final Part[] parts; final int n, want; final Does does; final boolean early = quiet.early; final Short_ quick; /** Null if its words are the two of the question, or pairs. */ Pressed pressed;
+    /** For a set that a state gets, see `Join`. */ Join join;
+    final Part[] parts; final int n, want; final Does does; final Short_ quick; /** Null if its words are the two of the question, or pairs. */ Pressed pressed;
     Work(Part[] parts, int n, int want, Does does, Short_ quick) { this.parts = parts; this.n = n; this.want = want; this.does = does; this.quick = quick; }
     /** Writes code for it, and the numbers that stand behind the inputs; null if that is not possible, or if it is there already. */
     Engine.Part write; List<Long> fixed; /** The same for code that works out what the names stand for, and asks TLC's evaluator about these values: if there is no other code, or if that asks too often. See `Compiler.valued`. */ Engine.Part valued;
@@ -300,6 +301,7 @@ final class Questions {
         if (SOON >= 0 ? times >= SOON : times > (Run.MACHINE == 2 ? 1 : 10) && (Run.MACHINE == 2 || (Mach.seen != null ? times > 200 : took > 3000000))) { Engine.Part p = write; write = null; alone = Alone.of(Questions.this, this, p); return answer(a, b); }
         return slow(w);
       }
+      if (join != null) { long r = join.of(this, w); if (r != 0) { check(r, w); return r; } }
       if (quick == null) return slow(w);
       long d; try { d = quick instanceof More ? terms.word(((More) quick).to.of(terms, parts[0].form(terms, w), ((Single) parts[1]).of.form(terms, w))) : quick.of(terms, forms(terms, parts, parts.length, w)); } catch (Code.Ask e) { return slow(w); }
       check(d, w); return d;
@@ -309,15 +311,48 @@ final class Questions {
       Alone own = alone; if (own == null && quick == null && sets == 0) return Terms.LATER; long[] w = pressed == null ? words(t, a, b, n) : pressed.read(t, words(t, a, b, pressed.words)); if (own != null && sets == 0) return own.beside(t, w);
       try { return sets != 0 ? part(t, w) ? 1 : 0 : quick instanceof More ? t.word(((More) quick).to.of(t, parts[0].form(t, w), ((Single) parts[1]).of.form(t, w))) : quick.of(t, forms(t, parts, parts.length, w)); } catch (Code.Ask e) { return Terms.LATER; }
     }
-    private void check(long d, long[] w) { if (Run.MACHINE != 2) return; boolean s = terms.soon, m = terms.anew; terms.soon = terms.anew = false; long r; try { r = tlc(w); } catch (IllegalStateException | Terms.Full e) { throw e; } catch (QuietTool.Stop e) { terms.soon = s; terms.anew = m; return; } catch (RuntimeException e) { r = Terms.NO; } boolean lists = terms.soon || terms.anew; terms.soon = s; terms.anew = m; if (lists) return; if (r != d) throw new IllegalStateException("the short way gives " + terms.show(d, want) + ", TLC " + terms.show(r, want) + " for " + why(number)); }
+    private void check(long d, long[] w) { if (Run.MACHINE != 2) return; boolean s = terms.soon, m = terms.anew; terms.soon = terms.anew = false; long r; try { r = tlc(w); } catch (IllegalStateException | Terms.Full e) { throw e; } catch (QuietTool.Stop e) { terms.soon = s; terms.anew = m; return; } catch (RuntimeException e) { r = Terms.NO; } boolean lists = terms.soon || terms.anew; terms.soon = s; terms.anew = m; if (lists) return; if (join != null) checks++; if (r != d) throw new IllegalStateException("the short way gives " + terms.show(d, want) + ", TLC " + terms.show(r, want) + " for " + why(number)); }
     /** 1: whether the first value is a member of the second one; 2: whether all of its members are. The second one can be a set that TLC keeps as it was written. */
     int sets;
     private boolean part(Terms t, long[] w) { int x = parts[0].form(t, w); if (sets == 1) return parts[1].has(t, w, x); if (!t.set(x) || t.count(x) > 10000) throw no("no set"); for (int i = 0, n = t.count(x); i < n; i++) if (!parts[1].has(t, w, t.member(x, i))) return false; return true; }
-    long tlc(long[] w) { try { return tlc1(w); } catch (tlc2.value.impl.Filled.Late e) { return tlc1(w); } }
-    private long tlc1(long[] w) {
-      boolean o = quiet.early; quiet.early = early; quiet.allow(Integer.MAX_VALUE); quiet.begin(); int q = tlc2.value.impl.Filled.begin();
-      try { long r = word(does.of(make(parts, parts.length, w)), want, members); tlc2.value.impl.Filled.sure(q); if (quiet.filled()) { terms.soon = true; throw no("a constant that TLC lists now"); } return r; } catch (tlc2.value.impl.Filled.Late e) { quiet.filled(); throw e; } catch (QuietTool.NewString e) { quiet.filled(); terms.anew = true; why.putIfAbsent(number, e); throw e; } catch (RuntimeException | StackOverflowError e) { quiet.filled(); why.putIfAbsent(number, e); throw e; } finally { quiet.early = o; tlc2.value.impl.Filled.end(q); }
+    long tlc(long[] w) { return quietly(() -> word(does.of(make(parts, parts.length, w)), want, members)); }
+    /** What TLC's own classes do, for a part of an answer, too: whatever they give a list to is noticed. */
+    private long quietly(java.util.function.LongSupplier s) { try { return quietly1(s); } catch (tlc2.value.impl.Filled.Late e) { return quietly1(s); } }
+    private long quietly1(java.util.function.LongSupplier s) {
+      quiet.allow(Integer.MAX_VALUE); quiet.begin(); int q = tlc2.value.impl.Filled.begin();
+      try { long r = s.getAsLong(); tlc2.value.impl.Filled.sure(q); if (quiet.filled()) { terms.soon = true; throw no("a constant that TLC lists now"); } return r; } catch (tlc2.value.impl.Filled.Late e) { quiet.filled(); throw e; } catch (QuietTool.NewString e) { quiet.filled(); terms.anew = true; why.putIfAbsent(number, e); throw e; } catch (RuntimeException | StackOverflowError e) { quiet.filled(); why.putIfAbsent(number, e); throw e; } finally { tlc2.value.impl.Filled.end(q); }
     }
+  }
+  /**
+   * msgs' = msgs \cup [type : {t}, from : {p}, to : S]: TLC keeps that as it was written, and lists it for the fingerprint of the state. The set of the state has a number already, and the other one gets its own here. Then nobody has to make TLC's list of both, to sort it and to look for the number of each member: `Terms.join` puts the lists
+   * together. What `Compiler.apart` and `Terms.written` ask about the other set only depends on the words in it. And a constraint, which looks at the next state before TLC has sorted it, finds the same in the two as afterwards: with a list in it that isn't sorted, no set has a number (`Filled.calm`).
+   */
+  private final class Join {
+    private final int first; private final Part second; private final int[] at; private final long id = ++joined; private Join(int a, Part b, int[] l) { first = a; second = b; at = l; }
+    private List<Long> key(long[] w) { Long[] k = new Long[at.length + 1]; k[0] = id; for (int i = 0; i < at.length; i++) k[i + 1] = w[at[i]]; return Arrays.asList(k); }
+    /** A set as it stands in the next state, as a part of a union: TLC lists the union for the fingerprint and goes through this one for that, but this one gets no list of its own. */
+    private Value part(Work q, Value v) { return tlc2.value.impl.Filled.parts(q.does.of(new Value[] {new SetCupValue(new SetEnumValue(new ValueVec(), true), v)}))[1]; }
+    /** The word, or 0 if TLC's way has to do it. {} \cup S is S itself, and a tuple is no set. */
+    long of(Work q, long[] w) {
+      int a = Terms.form(w[first]), k = terms.kind(a); if (k != Terms.WRITTEN && (k != Terms.SET || terms.count(a) == 0)) return 0;
+      List<Long> x = key(w); Integer b = others.get(x); if (b == null) { b = (int) q.quietly(() -> terms.added(part(q, second.make(w)))); if ((words += x.size() + 4) > JOINS) { others.clear(); words = x.size() + 4; } others.put(x, b); }
+      long r = b == 0 ? 0 : terms.join(a, b); if (r != 0) joins++; return r;
+    }
+  }
+  /** The forms of the other sets, by the number of the question and the words in it. `-Dstla.compile.joins=N`, for tests: about so many words, then all of them are worked out again. */ private final Map<List<Long>, Integer> others = new HashMap<>(); private static final int JOINS = Integer.getInteger("stla.compile.joins", 1 << 17); private int words; private long joined;
+  /** How often that was enough, and how often TLC's way was beside it, for tests. */ long joins, checks;
+  /** Null if the question is another one. */
+  private Join join(Part[] p) {
+    if (terms.viewed || p.length != 1 || !(p[0] instanceof Lots) || ((Lots) p[0]).like.kind != V.Lots.CUP) return null; Part a = ((Lots) p[0]).parts[0], b = ((Lots) p[0]).parts[1]; List<Integer> l = new ArrayList<>(); if (!(a instanceof Put) || !(((Put) a).like instanceof V.Any) || !known(l, b)) return null;
+    int[] at = new int[l.size()]; for (int i = 0; i < at.length; i++) at[i] = l.get(i); return new Join(((V.Any) ((Put) a).like).r, b, at);
+  }
+  /** Whether the words of the question say all about these parts; `l` gets the places of those that they depend on. An expression can depend on any of them. */
+  private static boolean known(List<Integer> l, Part... p) {
+    for (Part x : p) {
+      if (x instanceof Put) l.addAll(V2.registers(((Put) x).like, new ArrayList<>())); else if (x instanceof Sequence) { l.add(((Sequence) x).len); if (!known(l, ((Sequence) x).parts)) return false; } else if (x instanceof Some) { for (int i : ((Some) x).head) l.add(i); if (!known(l, ((Some) x).parts)) return false; }
+      else if (!(x instanceof Constant || x instanceof Own || x instanceof Again || x instanceof Single && known(l, ((Single) x).of) || x instanceof Function && known(l, ((Function) x).parts) || x instanceof Lots && known(l, ((Lots) x).parts))) return false;
+    }
+    return true;
   }
   /** For the report: what TLC's evaluator had to work out, with the time, how often, and why. */
   List<String> report() {
@@ -330,7 +365,7 @@ final class Questions {
   }
   /** Where the expression stands that a question is about; nothing for the others. */
   private String place(String k) {
-    java.util.regex.Matcher m = java.util.regex.Pattern.compile("^recall\\d(?:keep)?(?:early)? (\\d+)").matcher(k); if (!m.find()) return ""; int n = Integer.parseInt(m.group(1));
+    java.util.regex.Matcher m = java.util.regex.Pattern.compile("^recall\\d(?:keep)? (\\d+)").matcher(k); if (!m.find()) return ""; int n = Integer.parseInt(m.group(1));
     for (Map.Entry<Object, Integer> e : numbers.entrySet()) if (e.getValue() == n && e.getKey() instanceof SemanticNode) return "" + ((SemanticNode) e.getKey()).getLocation(); return "";
   }
   String place(Terms.Question q) { for (Map.Entry<String, Terms.Question> e : made.entrySet()) if (e.getValue() == q) { String k = e.getKey(), at = place(k); return at.isEmpty() ? k.length() > 60 ? k.substring(0, 60) : k : at; } return q.getClass().getSimpleName() + " " + q.number; }
@@ -399,13 +434,13 @@ final class Questions {
     return null;
   }
   int ask(Compiler comp, String name, int want, Does does, V... l) {
-    Words k = new Words(comp); k.key.append(name).append(',').append(want).append(quiet.early ? "early " : " "); Part[] p = k.parts(l); return ask(comp, k, () -> { Work x = new Work(p, k.regs.size(), want, does, quick(name, want, p)); if (want == BOOL) x.sets = name.equals("in") ? 1 : name.equals("sub") ? 2 : 0; return x; }, want);
+    Words k = new Words(comp); k.key.append(name).append(',').append(want).append(' '); Part[] p = k.parts(l); return ask(comp, k, () -> { Work x = new Work(p, k.regs.size(), want, does, quick(name, want, p)); if (want == BOOL) x.sets = name.equals("in") ? 1 : name.equals("sub") ? 2 : 0; if (want == KEPT && !comp.raw) x.join = join(p); return x; }, want);
   }
   /** The same for a filter: after some answers there is code for it, see `Compiler.sieve`. */
   int sieve(Compiler comp, String name, int want, Does does, V.Filter f) {
-    Words k = new Words(comp); k.key.append(name).append(',').append(want).append(quiet.early ? "early " : " "); Plan p = (Plan) k.part(f); boolean test = comp.test;
+    Words k = new Words(comp); k.key.append(name).append(',').append(want).append(' '); Plan p = (Plan) k.part(f); boolean test = comp.test;
     for (int i = 0; i < k.regs.size(); i++) { Long x = comp.code.known(k.regs.get(i)); if (x != null) k.key.append(i).append('=').append(x).append(' '); }
-    return ask(comp, k, () -> { Work x = new Work(new Part[] {p}, k.regs.size(), want, does, null); if (k.alone && !p.unsure && !(want == KEPT && terms.viewed)) { x.write = () -> { boolean o = comp.test; comp.test = test; try { comp.sieve(f.expr, p.names.scope, p.reader.own[0], p.reader.own[1], want); } finally { comp.test = o; } }; x.fixed = k.fixed; } return x; }, want);
+    return ask(comp, k, () -> { Work x = new Work(new Part[] {p}, k.regs.size(), want, does, null); if (k.alone && !p.unsure && !(want == KEPT && (terms.viewed || comp.raw))) { x.write = () -> { boolean o = comp.test; comp.test = test; try { comp.sieve(f.expr, p.names.scope, p.reader.own[0], p.reader.own[1], want); } finally { comp.test = o; } }; x.fixed = k.fixed; } return x; }, want);
   }
   /** The members of a set that a chain of words says, see `Compiler.sieve`: 32 bits, and in front of them the number of the first of these members, divided by 32. */
   int chosen(Code code, int set, int chain) { return direct(code, "chosen", new Open() { @Override long of(Terms t, long a, long b) {
@@ -614,7 +649,7 @@ final class Questions {
       if (k.key.length() > 20000) throw new Code.Ask("a question that is too long");
       if (v instanceof Compiler.Lazy) { Compiler.Lazy z = (Compiler.Lazy) v; Later one = later.computeIfAbsent(at, x -> new IdentityHashMap<>()).get(z); if (one != null) { k.key.append('^').append(one.number).append(' '); same = one.own; return one; } enables |= comp.uses(z.expr).enables; k.key.append('e').append(number(z.expr)).append('('); if (++depth > 60) throw new Code.Ask("arguments inside of arguments"); try { boolean sure = comp.surely(z, states[0], states[1]), other = comp.unsure(z, states[0], states[1], twice); k.key.append(sure ? "kept" : ""); if (other) { boolean in = comp.inside(); k.key.append(in ? "unsure in " : "unsure "); unsure |= !in; } if (z.fresh) k.key.append("anew "); if (other && (finite || comp.odd(z))) throw new Code.Ask("a function that TLC may keep without its values"); Later l = new Later(z.expr, this, sure, z.fresh); l.names = names(comp.needs(z), at); k.key.append(')'); Map<Compiler.Lazy, Compiler.Lazy> have = lazies.computeIfAbsent(at, x -> new IdentityHashMap<>()); Compiler.Lazy y = have.get(z); if (y == null) { y = new Compiler.Lazy(z.expr, l.names.scope, false); y.kept = z.kept; y.fresh = z.fresh; y.always = sure; have.put(z, y); } l.own = y; later.get(at).put(z, l); same = y; return l; } finally { depth--; } }
       if (v instanceof V) return part(comp.sorted((V) v));
-      if (v instanceof OpValue && !QuietTool.pure(v)) throw new Code.Ask("an operator in Java", true);
+      if (v instanceof OpValue && (!QuietTool.pure(v) || QuietTool.made(v))) throw new Code.Ask("an operator in Java", true);
       k.key.append('d').append(number(v)).append(' '); same = v; return v;
     }
     /** Whether a name stands in the question already, for some way to look at it. */ private boolean twice(Compiler.Lazy z) { for (Map<Compiler.Lazy, Later> m : later.values()) if (m.containsKey(z)) return true; return false; }
@@ -631,7 +666,7 @@ final class Questions {
   /** What TLC's evaluator makes of an expression: a question whose words are all that it reads. `nodes`: parts of it that have the values `given` already. */
   int recall(Compiler comp, OpApplNode e, Compiler.Scope c, V[] s0, V[] s1, int want, int control, SemanticNode[] nodes, V[] given) {
     comp.domains(e);
-    Words k = new Words(comp); k.works = true; k.key.append("recall").append(want).append(control == EvalControl.Clear ? "" : "keep").append(quiet.early ? "early " : " ").append(number(e)).append(comp.inside() ? " in " : " "); boolean test = comp.test; Part[] g = given(k, given); Reader r = new Reader(k, s0, s1); Names n = r.names(comp.uses(e, nodes), c, Compiler.NOW);
+    Words k = new Words(comp); k.works = true; k.key.append("recall").append(want).append(control == EvalControl.Clear ? "" : "keep").append(' ').append(number(e)).append(comp.inside() ? " in " : " "); boolean test = comp.test; Part[] g = given(k, given); Reader r = new Reader(k, s0, s1); Names n = r.names(comp.uses(e, nodes), c, Compiler.NOW);
     // The words of a set or an interval have places also where they are known, see `must`. Code for the question counts on their values, so with other values there it is another question.
     for (int i = 0; i < k.regs.size(); i++) { Long x = comp.code.known(k.regs.get(i)); if (x != null) k.key.append(i).append('=').append(x).append(' '); }
     later = constant(comp, k); try { return ask(comp, k, () -> {

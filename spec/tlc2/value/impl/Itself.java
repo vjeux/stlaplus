@@ -10,7 +10,15 @@ public final class Itself {
   private Itself() { }
   /** Whether the compiler has found before that it can take this value as it is, see `Compiler.plain`. What consists of sorted lists stays like that, and a specification can have a constant with hundreds of thousands of values that is asked for in every step. */
   public static boolean plain(final Value v) { return v instanceof TupleValue ? ((TupleValue) v).plain : v instanceof RecordValue ? ((RecordValue) v).plain : v instanceof FcnRcdValue ? ((FcnRcdValue) v).plain : v instanceof SetEnumValue && ((SetEnumValue) v).plain; }
-  public static void found(final Value v) { if (v instanceof TupleValue) ((TupleValue) v).plain = true; else if (v instanceof RecordValue) ((RecordValue) v).plain = true; else if (v instanceof FcnRcdValue) ((FcnRcdValue) v).plain = true; else if (v instanceof SetEnumValue) ((SetEnumValue) v).plain = true; }
+  /** It has. All parts of the value have been looked at before. Nearly always they are `whole` then, and so is this one: with that, nobody goes through a constant once more. */
+  public static void found(final Value v) {
+    if (v instanceof TupleValue) { final TupleValue t = (TupleValue) v; if (t.whole == 0 && whole(t.elems, t.elems.length)) t.whole = 1; t.plain = true; }
+    else if (v instanceof RecordValue) { final RecordValue r = (RecordValue) v; if (r.whole == 0 && !(r.names.length == 1 && r.names[0] == null) && whole(r.values, r.values.length)) r.whole = 1; r.plain = true; }
+    else if (v instanceof FcnRcdValue) { final FcnRcdValue f = (FcnRcdValue) v; if (f.whole == 0 && whole(f.values, f.values.length) && (f.domain == null ? clear(f.intv, 1) : whole(f.domain, f.domain.length))) f.whole = 1; f.plain = true; }
+    else if (v instanceof SetEnumValue) { final SetEnumValue s = (SetEnumValue) v; final ValueVec l = s.elems; if (s.whole == 0) { boolean all = true; for (int i = 0, n = l.size(); i < n && all; i++) all = part(l.elementAt(i)); if (all) s.whole = 1; } s.plain = true; }
+  }
+  private static boolean whole(final Value[] l, final int n) { for (int i = 0; i < n; i++) if (!part(l[i])) return false; return true; }
+  private static boolean part(final Value v) { return v instanceof IntValue || v instanceof StringValue || v instanceof BoolValue || v instanceof ModelValue || (v instanceof IntervalValue ? clear(v, 1) : v instanceof TupleValue ? ((TupleValue) v).whole != 0 : v instanceof RecordValue ? ((RecordValue) v).whole != 0 : v instanceof FcnRcdValue ? ((FcnRcdValue) v).whole != 0 : v instanceof SetEnumValue && ((SetEnumValue) v).whole != 0); }
   /** The same for a record of that kind whose names only have characters with eight bits: nobody has to look at them again. */
   public static boolean narrow(final RecordValue v) { return v.narrow; }
   public static void found(final RecordValue v) { v.narrow = true; }

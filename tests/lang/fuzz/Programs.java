@@ -573,6 +573,29 @@ public class Programs {
       }
       """;
 
+  /** A local variable that gets its value in the middle of an expression, by a call that can't collect, and behind it one that can and needs it. Whether the collector can lose it there is nothing that a run shows, so `Translated.java` asks `Roots.java`. */
+  static final String AMID = """
+      public class Amid {
+        static Object held, other;
+        static Object look(int k) { return k > 0 ? held : other; }
+        static int needs(Object a, Object b) { Object[] l = {a, new Object[3], b}; held = l; return l[0] == a ? 3 : 4; }
+        static int alone(int k) { Object a; a = look(k); if (a == null) return -1; return needs(a, a); }
+        static int behind(int k) { Object a; if ((a = look(k)) == null) return -1; return needs(a, a); }
+        static int inside(int k) { Object a; if ((a = look(k)) != null) { return needs(a, a); } return -1; }
+        static int otherwise(int k) { Object a; if ((a = look(k)) == null) { return -1; } else { return needs(a, a); } }
+        static int second(int k) { Object a = null; if (k == 7) { return -2; } else if ((a = look(k)) != null) { return needs(a, a); } return -1; }
+        static int number(int k) { Object a; boolean b = (a = look(k)) == null; if (b) return -1; return needs(a, a); }
+        static int again(int k) { Object a; boolean b = k == 3; b = (a = look(k)) == null; if (b) return -1; return needs(a, a); }
+        static int two(int k) { Object a = null, b = null; if (k == 5 || (a = look(k)) == null || k > 2 && (b = look(k - 2)) == null) return -1; return needs(a, b); }
+        static int loop(int k) { Object a = null; int i = k; while (i > 0 && (a = look(i)) == null) i--; return a == null ? -1 : needs(a, a); }
+        static int cases(int k) { Object a; switch ((a = look(k)) == null ? 1 : k > 3 ? 2 : 3) { case 1: return -1; case 2: return needs(a, a); default: return needs(a, other); } }
+        static int choice(int k) { Object a = null; Object b = k > 3 ? (a = look(k)) : null; if (b == null || a == null) return -1; return needs(a, a); }
+        static int argument(Object o, int k) { int n = Math.max(k, (o = look(k)) == null ? 1 : 2); if (o == null) return n; return needs(o, o); }
+        static void run() { held = "a"; for (int k = -1; k < 9; k++) T.log(alone(k) + " " + behind(k) + " " + inside(k) + " " + otherwise(k) + " " + second(k) + " " + number(k) + " " + again(k) + " " + two(k) + " " + loop(k) + " " + cases(k) + " " + choice(k) + " " + argument(null, k)); }
+      }
+      """;
+  /** The classes that are always the same. */ static final String[] FIXED = {"Ends", "Amid"};
+
   public static void main(String[] a) throws IOException {
     Path dir = Paths.get(a[0]);
     int n = Integer.parseInt(a[1]);
@@ -584,7 +607,7 @@ public class Programs {
       Files.writeString(dir.resolve("R" + i + ".java"), new Programs("R" + i).text());
       main.append("    one(").append(i).append(", \"R").append(i).append("\", R").append(i).append("::run, w);\n");
     }
-    Files.writeString(dir.resolve("Ends.java"), ENDS); main.append("    one(").append(n).append(", \"Ends\", Ends::run, w);\n");
+    String[] texts = {ENDS, AMID}; for (int i = 0; i < FIXED.length; i++) { Files.writeString(dir.resolve(FIXED[i] + ".java"), texts[i]); main.append("    one(").append(n + i).append(", \"").append(FIXED[i]).append("\", ").append(FIXED[i]).append("::run, w);\n"); }
     Files.writeString(dir.resolve("T.java"), main.append("  }\n}\n").toString());
   }
 }

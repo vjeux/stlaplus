@@ -245,6 +245,7 @@ public class TupleValue extends Value implements FunctionValue, ITupleValue {
 
   @Override
   public final void deepNormalize() {
+    if (this.plain) return; // sTLA+: all of it is sorted already, see `Itself.plain`
 	  try {
       for (int i = 0; i < elems.length; i++) {
           elems[i].deepNormalize();

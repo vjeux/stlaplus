@@ -260,7 +260,7 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
     /** sTLA+: see `Tool.constants`. */
     private void constants(final ModuleNode[] all) { if (!this.debugged && this.opDefEvaluator instanceof Tool) ((Tool) this.opDefEvaluator).constants(all, this.specObj); }
     /** sTLA+: one more definition has its value: what anybody has found out about it, or about one that uses it, need not hold any more. */
-    private void valued(final tla2sany.semantic.SymbolNode... l) { tlc2.value.impl.Again.valued(); for (final tla2sany.semantic.SymbolNode n : l) n.valued(); }
+    private void valued(final tla2sany.semantic.SymbolNode... l) { tlc2.value.impl.Again.valued(); if (this.opDefEvaluator instanceof Tool) ((Tool) this.opDefEvaluator).valued(); for (final tla2sany.semantic.SymbolNode n : l) n.valued(); }
     // All workers share the value, so it has to be normalized before they read it.
     private IValue evalConstantDefn(final ExprNode body) {
         final IValue val = opDefEvaluator.eval(body, Context.Empty, TLCState.Empty, CostModel.DO_NOT_RECORD);

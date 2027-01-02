@@ -30,7 +30,7 @@ final class Reads extends Known implements ToolGlobals {
   /** So many names and fields at most: as many as the arguments of a definition, see `Answers`. */ private static final int MOST = 3;
   /** For a loop that somebody looks at for the first time. Null if its value can't be kept. Whoever asks has the lock of `SymbolNode`. */
   static Reads of(final Tool t, final Expr e, final byte kind) {
-    if (!t.keeps() || e.place == OPCODE_soa) return null; /* {e : x \in S} comes out unsorted, so it can still change */ final Look l = new Look(t); if (!l.look(e.node, Collections.emptySet())) return null;
+    if (!t.keeps() || t.young || e.place == OPCODE_soa) return null; /* {e : x \in S} comes out unsorted, so it can still change */ final Look l = new Look(t); if (!l.look(e.node, Collections.emptySet())) return null;
     // r and r.f: then all of r counts.
     for (int i = l.names.size() - 1; i >= 0; i--) for (int j = 0; j < l.names.size(); j++) if (i != j && l.names.get(i) == l.names.get(j) && begins(l.fields.get(j), l.fields.get(i))) { l.names.remove(i); l.fields.remove(i); break; }
     return l.names.size() > MOST ? null : new Reads(e, kind, l.names, l.fields);

@@ -33,13 +33,18 @@ final class Keys {
   }
   /** Whether TLC looks at other states before it takes a fingerprint: a SYMMETRY can have no permutation but the one that changes nothing, for example with one model value. TLC warns then, and has no permutations. */
   static boolean symmetric(Tool t) { return t.hasSymmetry() && !(TLCState.Empty instanceof TLCStateMut && TLCStateMut.permutations() == null); }
-  /** Null if TLC takes the fingerprint of the state, or if this is not possible: nobody may notice how often the view is worked out. */
+  /**
+   * Null if TLC takes the fingerprint of the state, or if this is not possible: nobody may notice how often the view is worked out, and when.
+   *
+   * TLC works the view out once, before anything else, and only keeps the fingerprint. A set such as `[a : S] \cup [a : T]` in the state still is what was written then, with a member twice if it stands on both sides. An invariant can list it later, and with SYMMETRY TLC lists it or not, as the values in front of it come out. `FoldSet` in the view then finds something else. A store that works out the
+   * view of these states once more would have other ones than TLC: it took new states for known ones, and with them a violated invariant was lost. So there is no key for a view with such an operator, and TLC takes each fingerprint itself.
+   */
   static Keys of(Engine e) {
     Tool t = e.tool; Pure q = new Pure(t); if (!can(t, q)) return null; Keys k = new Keys(e, t.getViewSpec(), t.hasSymmetry() ? TLCStateMut.permutations() : null); k.warns = q.warns; k.choose(); return k;
   }
   /** The same as a question, for someone who has no engine yet. */
   static boolean can(Tool t) { return can(t, new Pure(t)); }
-  private static boolean can(Tool t, Pure q) { SemanticNode v = t.getViewSpec(); IMVPerm[] p = t.hasSymmetry() ? TLCStateMut.permutations() : null; return (v != null || p != null) && (p == null || p.length <= 50000 && typed(p)) && (v == null || q.of(v)); }
+  private static boolean can(Tool t, Pure q) { SemanticNode v = t.getViewSpec(); IMVPerm[] p = t.hasSymmetry() ? TLCStateMut.permutations() : null; return (v != null || p != null) && (p == null || p.length <= 50000 && typed(p)) && (v == null || q.of(v) && !q.folds); }
   /** Whether no permutation gives a model value another type: only then TLC can compare the image of a value with the same things as the value. */
   private static boolean typed(IMVPerm[] p) { for (IMVPerm q : p) for (ModelValue m : ModelValue.mvs) { Object x = q.get(m); if (x != null && ((ModelValue) x).type != m.type) return false; } return true; }
   /** `-Dstla.compile.keys=false`: always the third way. */

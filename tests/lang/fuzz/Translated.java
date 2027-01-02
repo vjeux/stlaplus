@@ -9,6 +9,7 @@ import java.util.stream.*;
  *
  * `Programs.java` writes COUNT classes (20) full of side effects. The translator makes Blood of them, as of the tools, and both sides say for each class how much happened and a number made from all of it. Where these differ, both run again and say everything for that class, and the first line that differs is printed.
  * A class that the Blood compiler refuses is a mistake of the translator, too: it's named, left out, and the rest goes on.
+ * And `Roots.java` reads the Blood code: what the collector could lose is a mistake that a run hardly ever shows.
  * 20 classes take three to six minutes with `--dev` (what stands for no options), nearly all of it for the compiler, and 100 at once far longer than five times that. So take several seeds.
  */
 public class Translated {
@@ -31,17 +32,18 @@ public class Translated {
       clean(out); copy(root.resolve("runtime"), out.resolve("runtime")); Files.copy(root.resolve("package.blood"), out.resolve("package.blood"));
       must(run(root, log, of(bin.resolve("java"), java, "-Xmx16g", "-cp", tr, "stla.Main", "--lib", "jdk", "--src", src, "--cp", work.resolve("none"), "--out", out, "--resources", "resources", "--suids", "translator/suids.txt", "--reflect", "T!")), "not translated", log);
       if (run(out, build, of("blood", "build", how, "-o", program)) == 0) break;
-      Map<String, String> no = new LinkedHashMap<>(); for (String l : lines(build)) { Matcher m = Pattern.compile("rejected (.*)\\(stla\\.(R\\d+|Ends)\\b(.*)").matcher(l); if (m.find()) no.putIfAbsent(m.group(2), m.group(1) + m.group(2) + m.group(3)); } if (no.isEmpty() || round == 9) must(1, "not built", build);
+      Map<String, String> no = new LinkedHashMap<>(); for (String l : lines(build)) { Matcher m = Pattern.compile("rejected (.*)\\(stla\\.(R\\d+|Ends|Amid)\\b(.*)").matcher(l); if (m.find()) no.putIfAbsent(m.group(2), m.group(1) + m.group(2) + m.group(3)); } if (no.isEmpty() || round == 9) must(1, "not built", build);
       // Left out, also in `main`.
       for (String c : no.keySet()) { Files.move(src.resolve(c + ".java"), Files.createDirectories(work.resolve("refused")).resolve(c + ".java")); Path t = src.resolve("T.java"); Files.write(t, Files.readAllLines(t).stream().filter(l -> !l.contains("\"" + c + "\"")).toList()); } refused.putAll(no);
     }
+    Path roots = work.resolve("roots.txt"); int lost = run(root, roots, of(bin.resolve("java"), "-Xss64m", "-Xmx8g", "tests/Roots.java", out)); if (lost != 0) for (String l : lines(roots)) if (l.matches(".*\\.blood:\\d+: .*|\\d+ mistakes.*|CANNOT READ.*|Exception.*")) System.out.println("LOST " + l);
     // With -g: Java names variables in its texts if the class files have the names, and the translator always does.
     must(run(root, log, of(bin.resolve("javac"), "-g", "-nowarn", "--release", "11", "-d", cls, files(src))), "the programs aren't compiled for the JVM", log); List<String> jvm = of(bin.resolve("java"), "-Xss16m", "-cp", cls, "T"), mine = of(program, "T"); Path one = work.resolve("java.txt"), two = work.resolve("blood.txt"); run(work, one, jvm); int e = run(work, two, mine);
     List<String> x = lines(one), y = lines(two); int bad = 0; long all = 0; for (int i = 0; i < x.size(); i++) {
-      String s = x.get(i), t = i < y.size() ? y.get(i) : "nothing"; String[] p = s.split(" "); all += Long.parseLong(p[1]); if (s.equals(t)) continue; bad++; int k = p[0].equals("Ends") ? count : Integer.parseInt(p[0].substring(1)); Path c = work.resolve(p[0] + "-java.txt"), d = work.resolve(p[0] + "-blood.txt"); run(work, c, of(jvm, k)); run(work, d, of(mine, k));
+      String s = x.get(i), t = i < y.size() ? y.get(i) : "nothing"; String[] p = s.split(" "); all += Long.parseLong(p[1]); if (s.equals(t)) continue; bad++; int k = p[0].equals("Ends") ? count : p[0].equals("Amid") ? count + 1 : Integer.parseInt(p[0].substring(1)); Path c = work.resolve(p[0] + "-java.txt"), d = work.resolve(p[0] + "-blood.txt"); run(work, c, of(jvm, k)); run(work, d, of(mine, k));
       List<String> q = lines(c), r = lines(d); int j = 0; while (j < q.size() && j < r.size() && q.get(j).equals(r.get(j))) j++; System.out.println("OTHER " + p[0] + ", line " + (j + 1) + " of " + q.size() + "\n  Java: " + (j < q.size() ? q.get(j) : "-") + "\n  here: " + (j < r.size() ? r.get(j) : "-"));
     }
     for (Map.Entry<String, String> r : refused.entrySet()) System.out.println("REFUSED " + r.getKey() + ": " + r.getValue());
-    System.out.println("seed " + a[1] + ": " + x.size() + " programs, " + all + " things that happened, " + bad + " others, " + refused.size() + " refused by the compiler, exit code " + e); if (bad > 0 || !refused.isEmpty() || e != 0 || all == 0) System.exit(1);
+    System.out.println("seed " + a[1] + ": " + x.size() + " programs, " + all + " things that happened, " + bad + " others, " + refused.size() + " refused by the compiler, exit code " + e + (lost == 0 ? ", and the collector finds everything" : ", AND THE COLLECTOR CAN LOSE SOMETHING")); if (bad > 0 || lost != 0 || !refused.isEmpty() || e != 0 || all == 0) System.exit(1);
   }
 }

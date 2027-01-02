@@ -185,6 +185,24 @@ The first six have one cause: something that was true at one place of the code w
 
 **Changed in 1.45.0, two things in the inside:** there is only one evaluator again, TLC's own, see "Changed in TLC's own evaluator" above. And most collections of the memory leave out what is old, see "Memory".
 
+**Repaired in 1.57.0, wrong from 1.1.0 to 1.56.0: folds in a constraint.** Until TLC takes the fingerprint of a state, a set such as `s \cup [a : {1}, b : S]` is what was written: whoever goes through it meets its members in that order, and one that both sides have twice. Constraints come before the fingerprint, and a state outside of them never gets one, but its invariants are asked. `FoldSet`, `ReduceSet`, `FoldFunction` and their like show that, and compiled code answered for the list of such a set, where each member is there once. So states were missing or too many, and a violated invariant could go unreported. Now each operator in Java counts as one that can tell the difference, unless somebody has read that it can't, and where one can be reached from there, TLC does the step. Nothing changes for specifications without a constraint. None of the 1,336 public models has a fold in a constraint, so these could not show it.
+
+**Repaired in 1.57.0, wrong from 1.11.0 to 1.56.0: initial states got lost.** TLC's evaluator makes the first 400 initial states, and then code makes all of them. If the code can't, the evaluator begins again and skips those that it has. In the first round TLC had listed each set for the fingerprint, in the second one nobody had for the states that are skipped. So in `s = A \cup B /\ (q = 0 \/ q \in s)` the members of `s` came in another order, and others were skipped than those that were there. Now everything that TLC does with a state is done with the skipped ones, too. Two more things were needed for that, so it's rare: more than 400 initial states, and a variable that takes its value from a set that another one has.
+
+**Repaired in 1.57.0, wrong from 1.1.0 to 1.56.0: folds in a VIEW.** TLC works the view of a state out once, before anything else, and keeps only its fingerprint. In the state, a set such as `[a : S] \cup [a : T]` still is what was written then, and `FoldSet` meets a member of both sides twice. Later an invariant can list the set, and then the same view gives something else. Compiled code has a store for all states, and when it takes over, it worked the views of the waiting states out once more. So two of them could become the same, and the run ended with "a state that is there twice". Or a later state that really had such a view was taken for a known one, and a violated invariant was lost with it. Now there is no store if the view can reach an operator that isn't known to find the same in a list, and TLC takes each fingerprint itself. Of the 1,336 public models 12 have a VIEW, and none of them has such an operator.
+
+**Repaired in 1.57.0: the trace of an error outside of the constraints or with a VIEW.** After an error all states on the way are made again. The next states of one state can have a set in common, and whoever lists it for one of them does it for all. TLC also does that when it asks the invariants for a state outside of the constraints, and with a VIEW when it asks the constraints or the invariants. That was left out, so another next state could come first and fail, and the trace ended with that one. After `-recover`, states that are found later also counted as ones that came from the disk, where all sets have lists, and the trace could end with another state for that reason, too.
+
+**Changed in 1.57.0, values are kept inside of an instance, too:** with `P(Succ) == INSTANCE M`, the constants of M are something else each time that somebody asks for `P(x)!D(1)`, so until now no definition in there kept anything. Now each constant that an instance has put something in place of is a part of the question, with its value (`Answers.Frame`). If one of these values isn't there yet, or can still change, or is an operator, nothing is kept, as before. `P(x)!Lemma` hands its argument on as a value if it's there already. `MCReachabilityTestAllGraphs` of the TLA+ Arena takes 0.13 seconds of processor time in place of 1.22.
+
+**Changed in 1.57.0, values are kept while the constants get theirs:** TLC works out all definitions without arguments before the search begins, one after the other, and some specifications do all of their work there. A definition that has no value yet is worked out by everybody who asks, and as soon as it has one, all get the same. So everything that was kept goes each time that another constant has its value (`Stirs.early`).
+
+**Changed in 1.57.0, sets of messages:** for `msgs' = msgs \cup [type : {t}, to : S]`, TLC lists all members of both sets and sorts them, and the compiled search then looked for the number of each one, though both lists were there and sorted. Now they are merged, and the set that is added gets its number once for all values that it depends on (`Terms.join`). One step of a model whose sets get up to 72 messages took 37 microseconds and takes 3. Where somebody could notice that, for example if TLC makes a list of the added set at once, or with model values that can't be compared, TLC's way does it (`spec/WHY.md`, `tests/spec/Sends.java`).
+
+**Changed in 1.57.0, constants and reading:** see "A constant that is sorted isn't gone through again" and "The first reading of a file" in "What a short run costs" below.
+
+**Changed in 1.57.0, references in the middle of an expression:** the translator makes the frame of a function, where the collector finds its references, as late as it can. Where a local variable had got a reference in the condition of an `if` before that, it didn't see it, and a collection by another thread at just that moment could have freed the object. No released version had such a place: `tests/Roots.java` looks for them, and found the first one before this release.
+
 **Changed in 1.56.0, records in TLC's order from the beginning:** TLC sorts a record with its names out of order where it stands, under a lock, as soon as somebody compares it. Until then, whoever read a field here had to take that lock, and no definition could keep a value for such a record. Now a record that the specification writes as `[b |-> x, a |-> y]` has its fields in TLC's order at once, and a mark says that nobody has sorted it yet. Whoever asks for its parts one by one gets them in the order of the text, as in TLC. The reasons stand in `spec/WHY.md`, and `NamesT.java` compares two million such records with TLC's own, method by method.
 
 **Changed in 1.56.0, what can be noticed is asked for each definition:** a definition keeps its last values only if nobody can notice that it isn't worked out again. One `Print`, `TLCGet` or `RandomElement` anywhere in the specification was enough for none to keep any. Now it only counts for the definition that it stands in, and for whoever uses that one (`Stirs.solids`).
@@ -483,13 +501,33 @@ each specification through `_TLCTrace`. This is what the port leaves out:
 - **2 to the power of a whole number** needs no tables (`Math.pow`). TLC asks for 2^64 at the end of nearly every run, and to make the tables from their text took 0.4 ms.
 - **Usage statistics** can't be sent without HTTPS, so nobody asks the network for the machine that would get them (`ExecutionStatisticsCollector`).
 
-Three smaller things in reading, each with the same result as before:
+Five smaller things in reading, each with the same result as before:
 
+- **The first reading of a file writes nothing down for messages** (`draft` in `TLAplusParser`): where the parser is, what it expects, and which tokens it has looked for. After any error another parser reads the file again, and writes all of that down.
 - **SANY looks for an algorithm in PlusCal in each file,** and reads the file once more for that. The parser has the text already, so it says if the word `algorithm` isn't in there (`ParseUnit.withoutAlgorithm`). If the parser couldn't read everything, it says nothing, because TLC reports the error of the second reading.
 - **The linter warns about a field of a record that has the name of a definition,** unless a record with the same fields is built from something that is declared. TLC makes a list of its children for each node that it looks at. Here it's a plain recursion in the same order, it goes into a definition only once, and it asks for each name only once.
+- **A name without a prefix needs no selector.** SANY has one algorithm for all names, from `x` to `I(3)!Op!<<!:`, with a list of the parts, nine lists on the way, and a place for messages. Nearly all names are like `x`, `f(a)` or `a + b`: one look at the table of symbols, and one node (`Generator.plainName`). If anything about a name is special, or wrong, the algorithm does all of it, and says what is wrong.
 - **UTF-8 is counted and then written,** sixteen ASCII letters at a time (`stla_utf8` in `runtime/native/memory.c`), and a word in a long text is looked for at eight places at once (`stla_index`).
 
 What SANY makes of the standard modules could be kept in the program, which would save up to 4 ms for each run. That is not done: each place, comment and name in these trees can be printed, and they would have to be the same in a second way that the parser knows nothing of.
+
+### Plain data in a large specification
+
+Programs that write specifications put large tables into them. In one of 3.7 MB, made from TypeScript, 61 % of the text and 64 % of the tokens stood in tuples, sets and records with nothing in them but numbers, strings, `TRUE`, `FALSE` and more of these. SANY made 650,000 nodes of its semantic graph for that specification, and 530,000 of them were for this data. Hardly any of those was ever looked at.
+
+So a whole such piece is one node, in the syntax tree and in the semantic graph (`tla2sany.parser.Plain`), and its parts are only made when somebody asks for them. For 27 of these specifications with few states, SANY alone takes 0.46 s in place of 0.65, and a whole run 0.63 in place of 0.87, with a quarter less memory.
+
+- **The lexer decides,** with one look at the text (`Plain.Scan`). It only takes what is clearly plain: on one line, with spaces and nothing else between the tokens, no comments, no backslash in a string, numbers with up to nine digits. Everything else goes through the parser as always.
+- **Each word is looked up once.** A program writes the same few strings, names and numbers again and again: 300,000 of them in that specification, and 30,000 different ones. While the lexer goes over the characters of a piece, it looks each one up and writes down its number (`Plain.Words`, one list for each file). Whoever comes later goes over this list and not over the text: the parser, which gives the words their strings; the Generator, which wants the strings without the quotes and the names of fields; the linter, which looks for some of these names; and TLC when it makes the value.
+- **To the parser a piece is a string.** In the grammar, a string can stand exactly where a whole value can, so its tables needed no change.
+- **After any error a file is read once more without pieces.** The message of an error lists the tokens in front of it and those that were expected there, and nobody should have to know about pieces for that. `-Dstla.plain.check=true` reports a file that was read twice although it has no error: that can't be seen in anything else but the time. SANY's lexer counts the comments that are open in one variable for the whole program, and after an open one at the end of a file the next file begins with them. So both readings begin with the same number.
+- **The parts are the same as always,** whoever asks for them and whenever: the numbers of the nodes, their places, comments and levels, and the values that TLC keeps in them. The numbers of strings are the same, too, and TLC orders strings by them. So a piece takes the numbers for all of its nodes and strings at the moment when SANY would have made them.
+- **Who doesn't have to ask:** level checking (a piece is constant, and nothing in it is a parameter), the linter (only for a field with the name of a definition), `processConstants`, and TLC the first time that it needs the value: that comes straight from the text (`tlc2.tool.impl.Pieces`). Who comes a second time gets the parts, because then it is worth while to find out what they are.
+- **A constant that is such a piece gets its value when somebody asks for it** (`tlc2.tool.impl.Later`). TLC works out all constants before it begins, and a model asks for few of them: of 90 tables with 669,000 characters, for 17 with 763. Until then something else stands in TLC's two tables, that of a node and that of all names, and both make the value as soon as somebody reads them. So whoever doesn't know of this gets what he always got. Who goes through all definitions, and only wants to know whether one has a value, can ask for just that (`glance`).
+- **Which constants can't wait:** those with a set whose members may not be comparable. TLC fails when it sorts such a set, and then the definition has no value: it is worked out again wherever it is used, and the error belongs to that place. The lexer knows which ones these are, because it compares the kinds of the members (`Plain.HARD`). In 720 random models, 507 tables came when somebody asked, and 190 didn't wait. TLC couldn't sort 28 of those, and none of the others.
+- **The center of the evaluator doesn't ask whether something is a piece.** It gets its operands from `OpApplNode.args`, which is null for a closed one, and whoever goes there has opened it. Everybody else takes `getArgs`, which makes the parts if they aren't there. Nothing is locked for that and the field isn't `volatile`: several workers can come to the same piece, and each of them sees either no parts or all of them.
+
+- **A constant that is sorted isn't gone through again.** TLC sorts each constant to its last part, sTLA+ looks whether it is sorted and whether anything in it can still change, and many constants are made of others. A value that has all of that behind it says so (`plain` and `whole`, see `Itself`), and nobody goes into its parts any more.
 
 ### Levels without sets
 
@@ -503,7 +541,63 @@ SANY finds out for each expression whether it is a constant, or about a state, a
 - **Where TLC translates a temporal property,** it asks a few expressions which parameters count for their level, because these can stand for an action. A walk over this one expression answers that (`LevelNode.getLevelNames`).
 - **What one of both says, the other says, too:** `-Dstla.levels.check=true` runs both for each module and compares all levels, all parameters that count (by both ways), and what each definition allows. `-Dstla.levels=false` leaves the quick one out.
 
+**Tried and left out: `INSTANCE ... WITH`, theorems and proofs without SANY's own check** (January 2027, after 1.55.0). One module with one of these is enough for SANY's own check to go through all. That is so for 53 of 131 small specifications that people have written, and it was for 7 of them afterwards. It took 80 lines more in `Quick` and saved 0.8 ms of 28 in the mean, but only 0.3 in the middle, and up to 10 ms where many theorems are read. What has to hold:
+
+- If no `e` in `INSTANCE M WITH p <- e` has a higher level than its `p` (0 for a constant, 1 for a variable), an instantiated definition has the level that it has in M, and allows the same. That isn't so if an operator is put in, or a parameter of a definition, or if the definition stands in a section with RECURSIVE.
+- SANY goes on with a module after an error in one that it instantiates.
+- A name in a proof can come from a step before, and a definition in a proof counts like one in a LET.
+
 Reading such a specification takes a quarter less time (0.33 s in place of 0.45 for 27 of them), and a whole run with few states a fifth less (0.50 in place of 0.61). For six large ones, the smallest heap that is enough is 26 % smaller.
+
+### Tried and left out: semantic nodes only when somebody asks for the definition
+
+More than half of a short run with a specification from TypeScript is reading, and 29 of 372 ms go into making nodes of the semantic graph (January 2027, after 1.56.0). So why not make the nodes of a definition when somebody asks for it? That was only counted, and not built.
+
+**Only a third of the nodes could wait.** In a whole run, this share of all nodes stands in definitions of which TLC's evaluator has worked out at least a part. Definitions of a LET count separately, and plain data isn't in here: its nodes are only made when somebody asks for them already.
+
+| | 763 specifications from TypeScript | 1,336 public ones |
+|---|---|---|
+| nodes in definitions that are needed | 66 % | 67 % |
+| by model | 51 to 78 % | 66 % in the middle |
+| models that need all nodes, 90 % or more | 0, 0 | 5, 47 |
+| nodes that the configuration can come to | 92 % | 79 % |
+
+A third of all that is done for each node would be 39 of 372 ms. But names have to be looked up and levels found in any case, and then it is about 20.
+
+**What could be noticed:**
+
+1. **Errors and their order.** SANY finds them while it makes the nodes, in 133 places of the Generator, and all have to be known before the next module begins. So each name and each number of arguments has to be checked at once anyway.
+2. **Levels.** They are checked for each module after its nodes, and that needs every operand. Without nodes there would be a second way for the same rules, on the syntax tree.
+3. **Numbers of nodes.** Each node takes the next one. They can be seen in `SANY -d`, in the XML and in texts of nodes, and TLC's tables hash by them. So one would have to know how many nodes a definition makes before it makes them, with labels, LETs and selectors.
+4. **Names.** Each definition that waits would have to keep which names were visible at its place.
+5. **Others go into a body:** selectors like `Def!2!(c)`, labels, INSTANCE, and the end of a section with RECURSIVE.
+6. **`-coverage`, the debugger, the XML export and a class of the user's** need all nodes, and before anybody counts or prints.
+7. **Trouble at another time.** Several workers can ask at once, the syntax tree has to stay in memory, and a stack that is too small would only show in the middle of the search.
+
+### What stands in a definition
+
+After SANY, TLC goes through the whole graph three times and asks the same of each node: `processConstants`, whether the name of its operator has a value; `Stirs`, whether something in it asks for another state; `Levels`, how high its level is at most. None of them cares where a symbol stands, or how often. So `Quick`, which comes to each node once to find its level, writes down for each definition which symbols are in it (`tla2sany.semantic.Contents`): the operators, those that go along as arguments, the names, the LETs, and the numbers and strings. In a specification of 3.7 MB, there are 246,000 nodes to go over. In the lists, these are 40,000 symbols and names, which stand side by side, and 94,000 numbers, strings and pieces of plain data, which only the first of the three needs.
+
+Where the place does matter, the walk goes over the nodes as before:
+
+- **A symbol with a value and arguments.** TLC doesn't look at the arguments then.
+- **ENABLED, a prime and the like.** Nothing under them counts for the level. That only makes a difference if something in the definition has a higher one.
+- **The name of a variable with arguments,** in another module. TLC only looks at the name: for it, `x(1)` and even the `x` in `CHOOSE x : x = 1` are about a state if the specification has a variable x. So the names are in the contents, too.
+- **A number that TLC has no value for.** It names the first one that it comes to, so nothing is written down for such a module.
+- **An operator that changes later.** TLC does that if the configuration puts a definition in place of one that it uses itself, and the debugger for its expressions. From then on no contents count any more.
+- **Modules that SANY's own check has been through,** assumptions and theorems have no contents.
+
+With `-Dstla.levels.check=true`, SANY compares what it has written down with a walk over the nodes, for each definition.
+
+**Tried and left out: the size of the specification.** The compiler makes no code if TLC can come to more than 50,000 expressions, and for that it goes over the nodes once more (`stla.spec.Large`). `Quick` could count them for each definition, and the number was the same for 3,700 specifications. In a profile this walk took 11 of 372 ms, so that looked like a gain. But in 41 rounds with 27 specifications it was 0.2 ms more, with an error of 0.8. A profile of both programs in turns shows why: `Large` took 6.7 ms less, but `Quick` 4.5 ms more, because it has to count all nodes, and not only those that TLC can come to. What was left was lost in places that the change doesn't touch.
+
+### Long rows of functions
+
+A table in TLA+ is often written as `1 :> "a" @@ 2 :> "b" @@ 3 :> "c"`. For TLC, each `@@` is a method in Java that makes a new function out of two, with all that was in the first one. So a table with 1,500 entries takes 1,500 functions with 750 entries on average, and nobody ever sees them. From eight functions in a row on, `tlc2.tool.impl.Merge` works them out one after the other, as TLC does, and puts what they have into one list.
+
+Of two values for one argument, the first one counts, and to find that out, TLC compares each argument with all others. That can't fail if all are numbers, or all strings, and then a table of their numbers says it. For everything else TLC's own method goes on with what there is by then: for arguments of another kind, something that is no function, or a function that has to be listed first. So an error comes at the same function, with the same text, and nobody has worked out the next one.
+
+The method has to be TLC's own one. If a user has a class for an operator with the name `@@`, that one is called for each of them.
 
 ## The debugger
 
@@ -562,7 +656,9 @@ Java takes the language of its messages, the one of its numbers and dates, and t
 
 ### The profile
 
-Since version 1.39.0, each version has counts of its own: 2,255 runs with its sources, which count three times as much as all that follows. From 1.21.0 to 1.38.0 it was always the same file, with counts of 1.20.0, although about 900 functions had changed by then. In 1.39.0, that made the models of the TLA+ Arena take 8.75 seconds and not 8.92, and 1,020 models made from TypeScript 3,608 and not 3,786.
+Since version 1.39.0, each version has counts of its own: 2,325 runs with its sources, which count three times as much as all that follows. From 1.21.0 to 1.38.0 it was always the same file, with counts of 1.20.0, although about 900 functions had changed by then. In 1.39.0, that made the models of the TLA+ Arena take 8.75 seconds and not 8.92, and 1,020 models made from TypeScript 3,608 and not 3,786.
+
+Until 1.56.0 the counts of all runs were added up as they are. But 1 % of the runs had 54 % of all counts, and the longest one had 70,000 times as many as the shortest. So a few long models decided which functions Clang takes for hot and puts next to each other. Since 1.57.0 each run has a weight, so that it counts as much as the square root of its length: now that 1 % has 24 %. The same sources with both kinds of counts, in turns: 27 short specifications from TypeScript take 1.8 % less processor time, 16 long ones 1.0 % less with one worker and 3.6 % with eight, 1,336 public models 0.4 %, and the models of the TLA+ Arena the same. With the same weight for each run, the long ones got 3 to 4 % slower.
 
 What was there before is put together from seven: one from 2,131 runs with the sources shortly before version 1.11.0, one from 810 runs with those shortly before version 1.12.0, one from 1,492 runs with those shortly before version 1.13.0, one from 1,229 runs with those shortly before version 1.14.0, one from 1,644 runs with those shortly before version 1.15.0, one from 1,651 runs with those of version 1.16.0, and one from 1,783 runs with those of version 1.20.0, because the center of TLC's evaluator had changed each time (`Quick`, which is gone since 1.45.0). The last ones count three times as much as what was there before them. So Clang has no counts for what is newer or has changed since, nor for what none of the runs needed. Of the 73 files of the compiler for specifications (`spec/stla/spec`), all but `Sieve` occur in it. 487 of the first 2,941 runs had four workers and that compiler together, and 511 had code from the first state on (`-Dstla.compile.first=0`): most of these models are through before there would be code. All runs were on x86-64. The same file is used for ARM, where 86 functions have other code, and so no counts. What is missing can only make the program slower, never wrong. `llvm-profdata show --all-functions stla.profdata` lists what is in it.
 
