@@ -18,7 +18,7 @@ public class Sees {
     "RemoveFirst(<<1, @>>, 1)[1]", "(CHOOSE ~ \\in Range(<<@>>) : TRUE)", "(CHOOSE ~ \\in (CHOOSE z~ \\in kSubset(1, {@}) : TRUE) : TRUE)", "FoldFunction(LAMBDA ~, z~ : @, 0, <<1>>)", "FoldFunction(LAMBDA ~, z~ : <<@>>, 0, <<1>>)[1]", "FoldFunctionOnSet(LAMBDA ~, z~ : ~, 0, [a |-> @], {\"a\"})", "FoldFunction(LAMBDA ~, z~ : IF ~ = 1 THEN @ ELSE z~, 0, <<2, 1>>)"};
   /** How the function is made. TLC keeps it if somebody has applied it before, if it uses itself, or if its domain has no list. */
   static String made() { return of("[x \\in 1..2 |-> x + n]", "[x \\in 1..2 |-> x + n]", "[x \\in {1, 2} |-> 1]", "[x \\in 1..3 |-> IF x < 3 THEN 1 ELSE \"a\"]", "[x \\in {1, 3, 2} |-> IF x < 3 THEN 1 ELSE \"a\"]", "[x \\in SUBSET {1} |-> 1]", "[x, y \\in 1..2 |-> x]", "[x \\in {1, 2} \\X {1} |-> n]", "<<1, 2>>", "[a |-> 1]"); }
-  static String way(String x) { int n = 1 + p(4); if (p(6) == 0) n = 0; for (int i = 0; i < n; i++) x = (jar && p(3) == 0 ? JAR[p(JAR.length)] : p(12) == 0 ? JAVA[p(JAVA.length)] : WAYS[p(WAYS.length)]).replace("@", x).replace("~", "k" + names++); return x; }
+  static String way(String x) { int n = 1 + p(4); if (p(6) == 0) n = 0; for (int i = 0; i < n; i++) x = (jar && p(3) == 0 ? JAR[p(JAR.length)] : p(12) == 0 ? JAVA[p(JAVA.length)] : WAYS[p(WAYS.length)]).replace("@@", "\0").replace("@", x).replace("\0", "@@").replace("~", "k" + names++); return x; }
   static String test(String x) { return p(3) == 0 ? "Inj(" + x + ")" : p(6) == 0 ? "Ap(IsFiniteSet, " + x + ")" : "IsFiniteSet(" + x + ")"; }
   public static void main(String[] a) throws Exception {
     Path d = Path.of(a[0]); Files.createDirectories(d); r = new Random(Long.parseLong(a[1])); int n = Integer.parseInt(a[2]); jar = Boolean.getBoolean("jar");

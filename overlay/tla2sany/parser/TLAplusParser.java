@@ -174,6 +174,9 @@ public class TLAplusParser implements tla2sany.st.SyntaxTreeConstants, ParseTree
       *********************************************************************/
   }
 
+  /** sTLA+: whether this is a record of plain data. SANY sees its `[` there, and for the parser it is a string. */
+  private static boolean record(final Token t) { return t instanceof Plain.Piece && ((Plain.Piece) t).record(); }
+
   final void belchDEF() {
     /***********************************************************************
     * The purpose of this method seems to be to introduce a dummy          *
@@ -221,7 +224,9 @@ public class TLAplusParser implements tla2sany.st.SyntaxTreeConstants, ParseTree
         * currentT is a "==" token.                                        *
         *******************************************************************/
         Token t = previousT;
-        if        ( t.kind == RBR || t.kind == RSB ) {
+        // sTLA+: `x [a |-> 1] ==`: a record of plain data is one token, and has its `[` in itself. So `t` is at that one already.
+        final boolean piece = record(t);
+        if        ( t.kind == RBR || t.kind == RSB || piece ) {
           /*****************************************************************
           * t = previousT is a ")" or "]" token.                           *
           *****************************************************************/
@@ -229,7 +234,7 @@ public class TLAplusParser implements tla2sany.st.SyntaxTreeConstants, ParseTree
           // something could be added to reinforce the test.
           // they do not have to be on the same line either, btw.
           int depth = 1;
-          while (t.next != null) {
+          while (!piece && t.next != null) {
             t = t.next;
             if ( (t.kind == LBR || t.kind == LSB) && depth == 1 ) break;
             if ( (t.kind == LBR || t.kind == LSB) && depth >  1 ) depth--;
@@ -6275,6 +6280,8 @@ SyntaxTreeNode tn;
         throw new ParseException();
       }
     }
+    // sTLA+: `a + f [b |-> 1]`. SANY reads the record as if it was an index, and finds out behind it that two expressions follow each other. So it never gets to put `a + f` together, and if this reading did, the operator would have another name, and that one a number, which it doesn't have in TLC.
+    if (draft && record(getToken(1))) throw new ParseException();
     if (jj_2_66(1)) {
       if (jj_2_64(2147483647) && (junctionListCtx.isAboveCurrent( getToken(1).beginColumn))) {
         tn = InfixOp();

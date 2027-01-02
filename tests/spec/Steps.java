@@ -14,7 +14,7 @@ public class Steps {
       case 4: { String z = "z" + ++names; List<String> more = new ArrayList<>(in); more.add(z); return "(LET " + z + " == " + n(d - 1, in) + " IN " + n(d - 1, more) + " + " + z + ")"; } case 5: return "(CHOOSE f \\in " + fcns(d - 1, in) + " : TRUE)[1]"; case 6: return "(CHOOSE q \\in " + rcds(d - 1, in) + " : TRUE).a"; default: return n(0, in); }
   }
   /** A set of numbers. */
-  String s(int d, List<String> in) { String c = d > 0 && p(3) ? call('s', d, in) : null; if (c != null) return c; String v = of("{" + n(0, in) + ", " + n(0, in) + "}", "{3, 1, " + n(0, in) + "}", "0..2", "{" + n(0, in) + "}", "UNION {{2, 0}, {" + n(0, in) + "}}", "{q \\in 0..3 : q # " + n(0, in) + "}"); if (bad && p(20)) v = of("5", "\"text\""); return loud && p(2) ? "Print(\"set " + ++names + "\", " + v + ")" : v; }
+  String s(int d, List<String> in) { String c = d > 0 && p(3) ? call('s', d, in) : null; if (c != null) return c; String v = of("{" + n(0, in) + ", " + n(0, in) + "}", "{3, 1, " + n(0, in) + "}", "(0..2)", "{" + n(0, in) + "}", "(UNION {{2, 0}, {" + n(0, in) + "}})", "{q \\in 0..3 : q # " + n(0, in) + "}"); if (bad && p(20)) v = of("5", "\"text\""); return loud && p(2) ? "Print(\"set " + ++names + "\", " + v + ")" : v; }
   String fcns(int d, List<String> in) { return "[" + (bad && p(9) ? s(0, in) : "{1, " + of("2", "3") + "}") + " -> " + s(d, in) + "]"; }
   String rcds(int d, List<String> in) { return p(2) ? "[a : " + s(d, in) + ", b : " + s(0, in) + "]" : "[b : " + s(d, in) + ", a : " + s(0, in) + "]"; }
   /** A set of any kind. */

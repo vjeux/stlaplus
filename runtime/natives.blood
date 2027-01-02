@@ -27,6 +27,22 @@ fn made(o: Object, c: u32, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex
     Lasting.add(o, vm, mut th)?
     leave(o, sf, mut th)
 }
+/// Every object of a class that stays comes here when it is made, before its constructor runs, and so does an array that it had before it got another one. Whoever calls this has it on the shadow stack. Each thread writes into a part of the list that only it has, so nobody has to
+/// wait for anybody. The part itself is in the list (`Lasting.all`) from the beginning: what a thread has written there stays when it ends.
+@overflow(wrap) pub fn Lasting.add(o: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let t = THREAD_TABLE + th.id * T_WORDS
+    while vm.ld(t + T_LEFT) == 0 { Lasting.more(vm, mut th)? }
+    // From here on this thread doesn't stop for anybody.
+    let k = vm.ld(t + T_LEFT)
+    let l = vm.ld(t + T_PART)
+    vm.st(l + 3 + k, o.r)
+    vm.st(t + T_LEFT, k - 1)
+    vm.wrote(l)
+}
+/// The part that this thread writes into from now on.
+@overflow(wrap) pub fn Raw.part(l: Arr, vm: VM, mut th: Th) needs { Os } { vm.setT(th.id, T_PART, l.r); vm.setT(th.id, T_LEFT, vm.ld(l.r + 1) - 1) }
+/// From now on nobody writes into a part that is in the list: for the next object each thread asks for another one. All of them stand still for that, so nobody is in the middle of it.
+@cold @overflow(wrap) pub fn Raw.apart(vm: VM, mut th: Th) needs { Os } fails { Ex } { th.still(vm); let id: u32 = 1; while id < THREADS { vm.setT(id, T_LEFT, 0); id += 1 }; vm.stv(G_STOP, 0) }
 /// Puts another array into the field at `a` of an object that stays. The one that was there stays too: a method that uses it does not tell the collector.
 pub fn replace(a: u32, v: u32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     loop {
@@ -41,6 +57,8 @@ pub fn replace(a: u32, v: u32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
         if vm.cas(a, old, v) { return () }
     }
 }
+/// The same for an object that no other thread has yet, in its constructor. Mostly nothing was there, or the same array: then nothing has to stay, and nobody else can write at this moment.
+@inline(always) pub fn fill(a: u32, v: u32, vm: VM, mut th: Th) needs { Os } fails { Ex } { let old = vm.ld(a); if old == 0 || old == v { vm.st(a, v) } else { replace(a, v, vm, mut th)? } }
 
 // ---------------------------------------------------------------- classes
 

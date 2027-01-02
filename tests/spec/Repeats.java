@@ -17,9 +17,9 @@ public class Repeats {
   }
   static List<String> more(List<String> l, String x) { List<String> m = new ArrayList<>(l); m.add(x); m.add(x); return m; }
   String s(int d, List<String> ns, List<String> ss) {
-    if (d <= 0) return !ss.isEmpty() && !p(3) ? ss.get(r.nextInt(ss.size())) : of("{1, 2}", "{2, 1, 1}", "1..2", "{}", "{3}", "UNION {{2}, {1}}"); String c = p(2) ? call('s', d, ns, ss) : null; if (c != null) return c;
+    if (d <= 0) return !ss.isEmpty() && !p(3) ? ss.get(r.nextInt(ss.size())) : of("{1, 2}", "{2, 1, 1}", "(1..2)", "{}", "{3}", "(UNION {{2}, {1}})"); String c = p(2) ? call('s', d, ns, ss) : null; if (c != null) return c;
     switch (r.nextInt(8)) { case 0: return "(" + s(d - 1, ns, ss) + of(" \\cup ", " \\cap ", " \\ ") + s(d - 1, ns, ss) + ")"; case 1: return "{" + n(d - 1, ns, ss) + ", " + n(0, ns, ss) + "}"; case 2: { String x = "x" + ++names; return "{" + n(d - 1, more(ns, x), ss) + " : " + x + " \\in " + s(d - 1, ns, ss) + "}"; } case 3: { String x = "x" + ++names; return "{" + x + " \\in " + s(d - 1, ns, ss) + " : " + b(d - 1, more(ns, x), ss) + "}"; }
-      case 4: return "Kept"; case 5: return "UNION {" + s(d - 1, ns, ss) + ", " + s(0, ns, ss) + "}"; case 6: return "0.." + n(0, ns, ss); default: return s(0, ns, ss); }
+      case 4: return "Kept"; case 5: return "(UNION {" + s(d - 1, ns, ss) + ", " + s(0, ns, ss) + "})"; case 6: return "(0.." + n(0, ns, ss) + ")"; default: return s(0, ns, ss); }
   }
   String b(int d, List<String> ns, List<String> ss) {
     if (d <= 0) return "(" + n(0, ns, ss) + of(" < ", " >= ", " = ", " # ") + n(0, ns, ss) + ")"; String c = p(2) ? call('b', d, ns, ss) : null; if (c != null) return c; String x = "x" + ++names;

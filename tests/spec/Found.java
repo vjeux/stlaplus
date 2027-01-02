@@ -31,11 +31,16 @@ public class Found { static String JAR, LIBRARY; /** Where `States` is, compiled
    */
   static String between(String t) { return t.lines().filter(l -> !l.matches("Checking (\\d+ branches of )?temporal properties for the current state space.*")).collect(Collectors.joining("\n")); }
   private static final String BY_THE_CLOCK = "; the check of temporal properties in between came at another time";
-  /** On a busy machine a run can come too late. Then it gets a second try with more time, one at a time, and without what the first one has left in its directory. */
+  /**
+   * On a busy machine a run can come too late. Then it gets a second try with more time, one at a time, and without what the first one has left in its directory.
+   *
+   * TLC in Java can break itself: if its stack is full while Java sets up the class `Values` for the text of an error, that class is lost for the rest of the run, and each error says "Could not initialize class tlc2.value.Values". That isn't the same in each run: it was so in 14 of 85 of `FunctionOfItselfOutside`. So TLC gets another try, too.
+   */
   static String[] run(List<String> c, Path d, boolean loud) throws Exception {
-    String[] r = run(c, d, loud, 120); if (!r[0].startsWith("LATE")) return r;
-    synchronized (STATES) { try (Stream<Path> w = Files.walk(Path.of(c.get(c.indexOf("-metadir") + 1)))) { w.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete()); } return run(c, d, loud, 900); }
+    String[] r = run(c, d, loud, 120); for (int i = 0; i < 20 && c.contains("States") && r[1].contains("Could not initialize class tlc2."); i++) { empty(c); r = run(c, d, loud, 120); } if (!r[0].startsWith("LATE")) return r;
+    synchronized (STATES) { empty(c); return run(c, d, loud, 900); }
   }
+  private static void empty(List<String> c) throws Exception { try (Stream<Path> w = Files.walk(Path.of(c.get(c.indexOf("-metadir") + 1)))) { w.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete()); } }
   private static final boolean USUAL = Boolean.getBoolean("usual");
   /** What a run has written after an error, by name: the text of a specification, and whether there is something in the other files. */
   private static String traces(Path d) throws Exception { if (!Files.exists(d)) return ""; StringBuilder b = new StringBuilder(); try (Stream<Path> w = Files.list(d)) { for (Path p : w.sorted().toList()) b.append("\nfile ").append(p.getFileName()).append(": ").append(p.toString().endsWith(".tla") ? Files.readString(p, java.nio.charset.StandardCharsets.ISO_8859_1) : Files.size(p) > 0 ? "something" : "nothing"); } return b.toString(); }

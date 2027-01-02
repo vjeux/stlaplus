@@ -13,7 +13,7 @@ public class Sequenced {
   /** Values of an element: numbers, strings, records, pairs, sets. */
   private static final String[][] VALUES = {{"1", "2", "(n % 4)", "(n * n) % 5", "7"}, {"\"a\"", "\"b\"", "(IF n % 3 = 0 THEN \"a\" ELSE \"c\")"}, {"[t |-> \"req\", c |-> n % 3]", "[t |-> \"ack\", c |-> 0]", "[t |-> \"rel\", c |-> 1]"}, {"<<1, n % 3>>", "<<n % 4, \"a\">>", "<<2, 2>>"}, {"{1}", "{n % 3, 2}", "{}", "{1, 2}"}};
   private static final String[][] SETS = {{"0..3", "{1, 2, 7}", "Nat", "Int", "({1, 2} \\cup 3..4)", "(Nat \\ {2})", "{x \\in 0..9 : x # 2}"}, {"{\"a\", \"b\"}", "STRING", "{\"a\", \"b\", \"c\"}"}, {"[t : {\"req\", \"ack\", \"rel\"}, c : 0..1]", "([t : {\"req\"}, c : Nat] \\cup {[t |-> \"ack\", c |-> 0]})", "{[t |-> \"ack\", c |-> 0], [t |-> \"rel\", c |-> 1]}", "({[t |-> \"ack\", c |-> 0]} \\cup {[t |-> \"req\", c |-> k] : k \\in 0..1})", "[t : STRING, c : 0..2]", "[t : {\"req\"}, d : Nat]"},
-    {"(0..3 \\X 0..2)", "(Nat \\X (0..2 \\cup {9}))", "{<<1, 0>>, <<1, 1>>}", "(Nat \\X STRING)", "[1..2 -> 0..2]"}, {"SUBSET (0..2)", "SUBSET Nat", "{{1}, {}, {1, 2}}", "SUBSET {1, 2}"}};
+    {"((0..3) \\X (0..2))", "(Nat \\X (0..2 \\cup {9}))", "{<<1, 0>>, <<1, 1>>}", "(Nat \\X STRING)", "[1..2 -> 0..2]"}, {"SUBSET (0..2)", "SUBSET Nat", "{{1}, {}, {1, 2}}", "SUBSET {1, 2}"}};
   private String set(int k) { return mixed && p(3) ? of(SETS[r.nextInt(SETS.length)]) : of(SETS[k]); }
   private String value(int k) { return mixed && p(9) ? of(VALUES[r.nextInt(VALUES.length)]) : of(VALUES[k]); }
   /** Another value in each step, a rare one among them. */
@@ -34,7 +34,7 @@ public class Sequenced {
     switch (r.nextInt(12)) {
       case 0: case 1: case 2: return sequence() + of(" \\in ", " \\in ", " \\notin ") + constant(); case 3: return "[a |-> " + sequence() + ", b |-> n % 4] \\in R"; case 4: return "w \\in F"; case 5: return "<<" + sequence() + ", n % 4>> \\in P";
       case 6: return of("w \\in V", "<<q>> \\in V", "<<>> \\in V"); case 7: return "{" + sequence() + "} " + of("\\in Z", "\\subseteq T"); case 8: return "\\A x \\in {q, w[1]} : x \\in " + constant(); case 9: return "Cardinality({x \\in {q, w[1], w[2]} : x \\in " + constant() + "}) < 3";
-      case 10: return "[z \\in 1..(n % 4) |-> " + value(k) + "] \\in T"; default: return "(n % 3 = 0 \\/ " + sequence() + " \\in T) /\\ " + sequence() + " \\in U";
+      case 10: return "[z \\in 1..(n % 4) |-> " + value(k) + "] \\in T"; default: return "((n % 3 = 0 \\/ " + sequence() + " \\in T) /\\ " + sequence() + " \\in U)";
     }
   }
   private String ask(int k) { return p(9) ? "0" : "<<" + condition(k) + ", " + condition(k) + (p(2) ? "" : ", " + condition(k)) + ">>"; }

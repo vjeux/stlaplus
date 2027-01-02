@@ -1,6 +1,6 @@
-import java.nio.charset.StandardCharsets; import java.nio.file.*; import java.util.*; import java.util.concurrent.*; import java.util.regex.*;
+import java.io.File; import java.nio.charset.StandardCharsets; import java.nio.file.*; import java.util.*; import java.util.concurrent.*; import java.util.regex.*;
 /**
- * Output TLC LIBRARY DIR JOBS [WHAT ...]: runs all models in DIR with TLC's own classes in the jar TLC and with each WHAT, and compares the exit code, all that is printed, and all states with their values. WHAT is `java:CLASSES` or `bin:PROGRAM`, with options in front of it: `-Dstla.compile=false,java:CLASSES`.
+ * Output TLC LIBRARY DIR JOBS [WHAT ...]: runs all models in DIR with TLC's own classes in the jar TLC and with each WHAT, and compares the exit code, all that is printed, and all states with their values. WHAT is `java:CLASSES` or `bin:PROGRAM`, with options in front of it: `-Dstla.compile=false,java:CLASSES`. TLC can have the CommunityModules behind it, with a colon: then a PROGRAM gets both on its class path.
  *
  * Each model runs in three ways (`-Dways=dump,plain,values`):
  * - `dump`: with TLC's `-dump`, which writes down all states. The compiler has no store of its own then, so this way alone doesn't check what most people use.
@@ -70,12 +70,15 @@ public class Output {
   /** For one model and one WHAT: what is different, whether TLC printed something else in its second run and then the same as ours, how many states the code did, whether the values were compared, and how many runs say nothing. */
   static final class Found { final Map<String, String> bad = new TreeMap<>(); boolean own; long code; boolean values; int none; }
   record Model(String end, Found[] of) {}
-  public static void main(String[] a) throws Exception {
+  /** All runs are in the folder of the models, and the paths here are those of whoever has started this. A class path can have several. */
+  private static String here(String paths) { return Arrays.stream(paths.split(File.pathSeparator)).map(x -> Path.of(x).toAbsolutePath().normalize().toString()).collect(java.util.stream.Collectors.joining(File.pathSeparator)); }
+  public static void main(String[] b) throws Exception {
+    String[] a = b.clone(); a[0] = here(a[0]); a[1] = here(a[1]); for (int i = 4; i < a.length; i++) { int k = a[i].lastIndexOf(',') + 1, n = k + (a[i].startsWith("bin:", k) ? 4 : 5); a[i] = a[i].substring(0, n) + here(a[i].substring(n)); }
     String java = System.getProperty("java.home") + "/bin/java"; Path dir = Path.of(a[2]).toAbsolutePath(); List<String> all = new ArrayList<>(); try (var s = Files.list(dir)) { s.map(p -> p.getFileName().toString()).filter(n -> n.endsWith(".cfg")).sorted().forEach(n -> all.add(n.substring(0, n.length() - 4))); }
     if (WORKERS > 1) { int n = all.size(); List<String> l = new ArrayList<>(all); for (String m : l) if (moment(dir, m)) all.remove(m); if (all.size() < n) System.out.println((n - all.size()) + " of " + n + " models left out: numbers by chance, counters or the time"); }
     Set<String> ways = new HashSet<>(List.of(System.getProperty("ways", "dump,plain,values").split(","))); List<String> set = System.getProperty("all", "").isEmpty() ? List.of() : List.of(System.getProperty("all").split(",")), jvm = List.of("-XX:-UsePerfData", "-XX:+UseParallelGC", "-XX:ParallelGCThreads=1", "-XX:TieredStopAtLevel=1", "-Xss16m", "-DTLA-Library=" + dir);
     List<String> tlc = new ArrayList<>(List.of(java)); tlc.addAll(jvm); tlc.addAll(set); tlc.addAll(List.of("-cp", a[0], "tlc2.TLC")); List<List<String>> what = new ArrayList<>();
-    for (int i = 4; i < a.length; i++) { List<String> c = new ArrayList<>(), o = new ArrayList<>(List.of(a[i].split(","))); String w = o.remove(o.size() - 1); if (w.startsWith("java:")) { c.add(java); c.addAll(jvm); c.addAll(set); c.addAll(o); c.addAll(List.of("-cp", w.substring(5) + ":" + a[0], "InJava", a[1])); } else { c.addAll(List.of(w.substring(4), "-Xss16m", "-XX:+UseParallelGC", "-DTLA-Library=" + dir)); c.addAll(set); c.addAll(o); c.add("tlc2.TLC"); } what.add(c); }
+    for (int i = 4; i < a.length; i++) { List<String> c = new ArrayList<>(), o = new ArrayList<>(List.of(a[i].split(","))); String w = o.remove(o.size() - 1); if (w.startsWith("java:")) { c.add(java); c.addAll(jvm); c.addAll(set); c.addAll(o); c.addAll(List.of("-cp", w.substring(5) + ":" + a[0], "InJava", a[1])); } else { c.addAll(List.of(w.substring(4), "-Xss16m", "-XX:+UseParallelGC", "-DTLA-Library=" + dir)); c.addAll(set); c.addAll(o); if (a[0].contains(File.pathSeparator)) c.addAll(List.of("-cp", a[0])); c.add("tlc2.TLC"); } what.add(c); }
     ExecutorService x = Executors.newFixedThreadPool(Integer.parseInt(a[3])); List<Future<Model>> f = new ArrayList<>();
     for (String m : all) f.add(x.submit(() -> {
       Found[] r = new Found[what.size()]; for (int i = 0; i < r.length; i++) r[i] = new Found(); boolean dumps = ways.contains("dump") || ways.contains("values"); R t = run(tlc, m, dir, dumps, false);

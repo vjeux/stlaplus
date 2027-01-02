@@ -1,5 +1,5 @@
 ---- MODULE FunctionOfItselfOutside ----
-\* A function that uses itself is code that calls itself, and it looks at each argument first. Here one of them is outside of the domain, but only three calls deep, only in the second name, and only in the last state. The whole ends with an error either way, so what counts is the first one. TLC looks for its place until its stack is full.
+\* A function that uses itself is code that calls itself, and it looks at each argument first. Here one of them is outside of the domain, but only three calls deep, only in the second name, and only in the last state. The whole ends with an error either way, so what counts is the first one. TLC looks for its place until its stack is full, and in one of six runs in Java it can't say any more what the error was then, see `Found.run`.
 \* compiler: -Dstla.compile.first=0
 \* workers: 2
 \* whole error

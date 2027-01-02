@@ -169,6 +169,7 @@ final class Out {
       if (v.vol && called.contains(v.name + "init")) s.append("/// For an object that no other thread can see yet.\n@inline(always)").append(wrap(v)).append(" pub fn ").append(n).append('.').append(v.name).append("init(this: ").append(n).append(", v: ").append(t).append(", vm: VM) { ").append(setter(v, base, off, Model.wide(v.ty) ? "Relaxed" : "Release", asks(c, v))).append(" }\n");
       if (called.contains(v.name + "new") && asks(c, v)) s.append("/// For an object that was just made: nothing was collected since then.\n@inline(always) pub fn ").append(n).append('.').append(v.name).append("new(this: ").append(n).append(", v: ").append(t).append(", vm: VM) { ").append(setter(v, base, off, v.vol ? "Release" : "Relaxed", false)).append(" }\n");
       if (b.replaced(v) && called.contains(v.name + "put")) s.append("/// Somebody can still use what was there, so it stays.\npub fn ").append(n).append('.').append(v.name).append("put(this: ").append(n).append(", v: ").append(t).append(", vm: VM, mut th: Th) needs { Os } fails { Ex } { replace(this.r + ").append(v.off).append(", v.r, vm, mut th)?; vm.wrote(this.r) }\n");
+      if (b.replaced(v) && called.contains(v.name + "own")) s.append("/// The same for an object that no other thread has yet, in its constructor: mostly nothing was there.\n@inline(always) pub fn ").append(n).append('.').append(v.name).append("own(this: ").append(n).append(", v: ").append(t).append(", vm: VM, mut th: Th) needs { Os } fails { Ex } { fill(this.r + ").append(v.off).append(", v.r, vm, mut th)?; vm.wrote(this.r) }\n");
       if (called.contains(v.name + "set")) s.append("@inline(always)").append(wrap(v)).append(" pub fn ").append(n).append('.').append(v.name).append("set(").append(self).append("v: ").append(t).append(", vm: VM) { ").append(setter(v, base, off, v.vol ? "SeqCst" : "Relaxed", asks(c, v))).append(" }\n");
     }
   }
@@ -250,7 +251,13 @@ final class Out {
     Boolean known = leaks.get(m);
     if (known != null) return known;
     leaks.put(m, true);
-    String t = m.body.substring(m.body.indexOf("{\n")).replaceAll("//.*", "");
+    boolean r = shows(m, m.body.substring(m.body.indexOf("{\n")));
+    leaks.put(m, r);
+    return r;
+  }
+  /** Whether other code can get hold of the object of this constructor in a part of its text. */
+  private boolean shows(Meth m, String t) {
+    t = t.replaceAll("//.*", "");
     boolean r = false;
     // Another constructor of the same object.
     for (Meth k : m.callees) {
@@ -266,14 +273,20 @@ final class Out {
     while (x.find()) {
       boolean field = false;
       for (Cls k = m.cls; k != null; k = k.sup) if (x.group(1) == null ? k == m.cls : k.name.equals(x.group(1)))
-        for (Fld v : k.fields) field |= !v.isStatic && (x.group(2).equals(v.name) || x.group(2).equals(v.name + "set") || x.group(2).equals(v.name + "init"));
+        for (Fld v : k.fields) field |= !v.isStatic && (x.group(2).equals(v.name) || x.group(2).equals(v.name + "set") || x.group(2).equals(v.name + "init") || b.replaced(v) && x.group(2).equals(v.name + "put"));
       x.appendReplacement(rest, field ? "(" : "this(");
     }
     x.appendTail(rest);
-    r |= THIS.matcher(rest).find();
-    leaks.put(m, r);
-    return r;
+    return r | THIS.matcher(rest).find();
   }
+  /** How many lines of a constructor run before other code can get hold of its object: up to the statement of its body in which that happens, if it does. */
+  private int alone(final Meth m, final List<String> l) {
+    int from = 0;
+    for (int i = 0; i < l.size(); i++) if (!note(l.get(i))) { if (BEGINS.matcher(l.get(i)).find()) from = i; if (shows(m, l.get(i))) return from; }
+    return l.size();
+  }
+  /** A line with which a statement of the body begins, and not a part of one. */
+  private static final Pattern BEGINS = Pattern.compile("^ {4}[^ })\\]]");
 
   private static final Pattern THREAD = Pattern.compile("\\bth\\b"), LOOP = Pattern.compile("^( *)(?:while|loop|for)\\b.*\\{$");
   /** How many lines of a method run before anything can be collected. For that a function needs the thread. In a loop where one does, no line counts: it can come again after that. */
@@ -296,6 +309,12 @@ final class Out {
       int at = m.body.indexOf("{\n") + 2;
       List<String> l = new ArrayList<>(m.body.substring(at).lines().toList());
       int n = quiet(l); boolean seen = leaks(m);
+      if (b.lasts(c)) {
+        final int k = alone(m, l);
+        for (int i = 0; i < k; i++) if (!note(l.get(i))) l.set(i, owned(m, l.get(i)));
+        // Who gets the object before its constructor is through finds these arrays finished, on ARM too. For all others the fence behind the constructor does that.
+        if (k > 0 && k < l.size()) { l.add(k, "    published()"); if (n >= k) n++; }
+      }
       for (int i = 0; i < l.size(); i++) if (!note(l.get(i))) {
         if (i < n) { l.set(i, silent(m, l.get(i), seen)); continue; }
         for (Meth k : m.callees) if (k.ctor && c.isSubOf(k.cls)) l.set(i, later(l.get(i), k, i > n));
@@ -323,6 +342,14 @@ final class Out {
       if (f == null || close(t, x.end()) == t.length()) continue;
       s.append(t, at, x.start(2)).append(f.name).append("new"); at = x.end(2);
     }
+    return s.append(t.substring(at)).toString();
+  }
+  /**
+   * The line with plain stores for arrays that could be replaced (`FIELD_put`), as long as only this thread has the object. Mostly there is nothing yet, or the same array: then nothing has to stay, and no other thread can write at the same moment. If there is another one, it's done as always.
+   */
+  private String owned(final Meth m, final String t) {
+    final StringBuilder s = new StringBuilder(); final Matcher x = OWN.matcher(t); int at = 0;
+    while (x.find()) for (Cls k = m.cls; k != null; k = k.sup) if (x.group(1) == null ? k == m.cls : k.name.equals(x.group(1))) for (final Fld v : k.fields) if (b.replaced(v) && x.group(2).equals(v.name + "put") && close(t, x.end()) < t.length()) { s.append(t, at, x.start(2)).append(v.name).append("own"); at = x.end(2); }
     return s.append(t.substring(at)).toString();
   }
   /** Whether who writes this field has to ask if the object is old: not for a reference to one that stays in any case, and not for an object that the collector always looks at. */

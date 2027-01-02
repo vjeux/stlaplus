@@ -169,6 +169,7 @@ public final class Plain extends SyntaxTreeNode {
     final Words words; final int from, to, first, nodes, bits; /** Whether a word in it had no string yet when the lexer came by. */ final boolean fresh;
     Piece(final Words w, final int a, final int b, final int f, final int n, final int s, final boolean x) { words = w; from = a; to = b; first = f; nodes = n; bits = s; fresh = x; final char c = w.text[a]; kind = TLAplusParserConstants.STRING_LITERAL; image = c == '<' ? "<<" : c == '{' ? "{" : "["; }
     boolean tuple() { return words.text[from] == '<'; }
+    boolean record() { return words.text[from] == '['; }
   }
 
   /** Goes over pieces. If one isn't plain, all brackets that are still open at that place aren't plain either: nobody looks at them again (`bad`), so no character is looked at more than twice. */

@@ -6,6 +6,10 @@ public final class Raw {
   @Fx("gc") public static native Object allocate(Class<?> c);
   /** Collects, and does not count that an object is in this array. Elements that nobody else has are null afterwards. */
   @Fx("gc") public static native void collect(Object[] a);
+  /** See `Lasting.more`. */
+  @Fx("vm th io") public static native void part(Object[] a);
+  /** See `Lasting.forget`. */
+  @Fx("gc") public static native void apart();
   /** Puts the next collection off while a specification is read. */
   @Fx("vm") public static native void reading(boolean on);
   /** See `Lasting.soft`. */

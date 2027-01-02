@@ -16,17 +16,19 @@ import util.UniqueString;
  * The loop's text says what it reads. Each name that isn't its own counts as a whole, or for r.f, r.f.g and r.f.g.h only this field of it, if nothing else in the loop asks for more. Whatever isn't known here counts as something that reads more than that, and then there is no answer to keep:
  * a variable, a prime, an operator that the definition has got as an argument, an operator of a LET around the loop, a definition that depends on more than its arguments, and a constant that can still change where it stands (`Stirs.solids`).
  */
-final class Reads extends Known implements ToolGlobals {
+final class Reads extends Work implements ToolGlobals {
   /** The loop, what it is (`Forms.EACH`, `FUNCTION` or `CHOOSE`), and its number in `Answers`. */ final Expr loop; final byte kind; final int asked;
   /** How many there are, and each of them: a name, and the fields behind it. `places`: where these were in the last record that came by. */ final int size; private final Object[] names; private final UniqueString[][] fields; private final int[][] places;
   private Reads(final Expr e, final byte k, final List<Object> n, final List<UniqueString[]> f) { loop = e; kind = k; asked = numbers.computeIfAbsent(e.node, x -> Answers.number()); size = n.size(); names = n.toArray(); fields = f.toArray(new UniqueString[0][]); places = new int[size][]; for (int i = 0; i < size; i++) places[i] = new int[fields[i].length]; }
 
   /** The value of one of these if it is there already, else null. Nothing has happened then. */
-  Value value(final Tool t, final int i, final Context c, final Moment m) {
-    Value v = c.near(names[i]); if (v == null && (v = Calls.now((SymbolNode) names[i], c, m)) == null) return null; final UniqueString[] f = fields[i]; if (f.length == 0) return v; final int[] at = places[i];
+  Value value(final Tool t, final int i, final Context c, final Moment m) { return value(t, names[i], fields[i], places[i], c, m); }
+  @Here static Value value(final Tool t, final Object name, final UniqueString[] f, final int[] at, final Context c, final Moment m) {
+    Value v = c.near(name); if (v == null && (v = Calls.now((SymbolNode) name, c, m)) == null) return null; if (f.length == 0) return v;
     for (int k = 0; k < f.length; k++) { if (!(v instanceof RecordValue)) return null; final RecordValue r = (RecordValue) v; if (!t.only && !r.stays()) return null; final int had = at[k], p = r.place(f[k], had); if (p < 0) return null; if (p != had && (t.only || had == 0)) at[k] = p; /* several workers have the same places */ v = r.values[p]; } return v;
   }
 
+  @Override Value work(final Tool t, final Context c, final Moment m) { return Loops.work(t, this, c, m); }
   /** So many names and fields at most: as many as the arguments of a definition, see `Answers`. */ private static final int MOST = 3;
   /** For a loop that somebody looks at for the first time. Null if its value can't be kept. Whoever asks has the lock of `SymbolNode`. */
   static Reads of(final Tool t, final Expr e, final byte kind) {
@@ -36,15 +38,17 @@ final class Reads extends Known implements ToolGlobals {
     return l.names.size() > MOST ? null : new Reads(e, kind, l.names, l.fields);
   }
   /** The number of each loop. It stays the same if somebody looks at the loop once more (`Expr.again`). */ private static final Map<SemanticNode, Integer> numbers = new IdentityHashMap<>();
-  private static boolean begins(final UniqueString[] a, final UniqueString[] b) { if (a.length > b.length) return false; for (int i = 0; i < a.length; i++) if (!a[i].equals(b[i])) return false; return true; }
+  static boolean begins(final UniqueString[] a, final UniqueString[] b) { if (a.length > b.length) return false; for (int i = 0; i < a.length; i++) if (!a[i].equals(b[i])) return false; return true; }
 
-  private static final class Look {
-    private final Tool t; final List<Object> names = new ArrayList<>(); final List<UniqueString[]> fields = new ArrayList<>(); /** How many expressions may still come: a loop can have a whole program in it. */ private int left = 600; Look(final Tool t) { this.t = t; }
+  static final class Look {
+    private final Tool t; final List<Object> names = new ArrayList<>(); final List<UniqueString[]> fields = new ArrayList<>(); /** How many expressions may still come: a loop can have a whole program in it. */ private int left = 600; Look(final Tool t) { this(t, null); }
+    /** For `Parts`: the loop, and what is only read at places that depend on its member. Then the copies of small definitions are looked through (`Small`), because that is what shows such places. */ private final Expr loop; final List<Object> names1 = new ArrayList<>(); final List<UniqueString[]> fields1 = new ArrayList<>(); final List<SemanticNode> texts = new ArrayList<>(); /** Whether it ended at a call that nobody has come to yet. */ boolean early; Look(final Tool t, final Expr e) { this.t = t; loop = e; }
     private static final UniqueString[] WHOLE = new UniqueString[0]; private static final UniqueString LAMBDA = UniqueString.uniqueStringOf("LAMBDA");
     private boolean reads(final Object n, final UniqueString[] f) { for (int i = 0; i < names.size(); i++) if (names.get(i) == n && Arrays.equals(fields.get(i), f)) return true; names.add(n); fields.add(f); return true; }
     /** `own`: the names that the loop has itself. False if somebody can't say what this reads. */
     boolean look(final SemanticNode e, final Set<Object> own) {
       if (e == null || e instanceof NumeralNode || e instanceof StringNode) return true; if (--left < 0) return false;
+      if (loop != null && e instanceof OpApplNode && Calls.code(((OpApplNode) e).getOperator()) == 0 && ((OpApplNode) e).plain() == null && ((OpApplNode) e).getArgs().length > 0) { final Expr p = e.expr; if (p == null || p.form == 0 || p.form == Forms.ONCE) { early = true; return false; } if (p.form == Forms.COPY && ((OpApplNode) e).getOperator().unbound(loop)) return look(p.one.node, own); }
       if (e instanceof AtNode) return own.contains(EXCEPT_AT) || reads(EXCEPT_AT, WHOLE); if (e instanceof LabelNode) return look(((LabelNode) e).getBody(), own);
       if (e instanceof LetInNode) { final OpDefNode[] l = ((LetInNode) e).getLets(); final Set<Object> in = new HashSet<>(own); for (final OpDefNode d : l) { in.add(d); in.addAll(Arrays.asList(d.getParams())); } for (final OpDefNode d : l) if (!look(d.getBody(), in)) return false; return look(((LetInNode) e).getBody(), in); }
       if (e instanceof OpArgNode) { final SymbolNode o = ((OpArgNode) e).getOp(); final int k = Calls.code(o); return own.contains(o) || (k != 0 ? !elsewhere(k) : lambda(o, own) || alone(o)); }
@@ -53,6 +57,10 @@ final class Reads extends Known implements ToolGlobals {
         if (!own.contains(o) && !alone(o)) return l.length == 0 && outside(o) && reads(o, WHOLE); return all(l, own);
       }
       if (k == OPCODE_rs) { final Object n = name(a, own, 0); if (n != null) return reads(n, path(a)); return look(l[0], own); }
+      if (k == OPCODE_fa && loop != null && l.length == 2 && l[0] instanceof OpApplNode && Parts.counts(t, loop, l[1], loop.held, 8)) { // q[i], q[(i - 1) \div 32 + 1]
+        final OpApplNode b = (OpApplNode) l[0]; final Object n = Calls.code(b.getOperator()) == OPCODE_rs ? name(b, own, 0) : b.plain() == null && Calls.code(b.getOperator()) == 0 && b.getArgs().length == 0 && !own.contains(b.getOperator()) && outside(b.getOperator()) && !alone(b.getOperator()) ? b.getOperator() : null;
+        if (n != null) { final UniqueString[] f = path(b); for (int i = 0; i < names1.size(); i++) if (names1.get(i) == n && Arrays.equals(fields1.get(i), f) && Parts.alike(texts.get(i), l[1])) return true; names1.add(n); fields1.add(f); texts.add(l[1]); return true; }
+      }
       if (k == OPCODE_exc) { // [f EXCEPT ![a].b = x]: only in a and x there is an @ that belongs to it
         if (!look(l[0], own)) return false; final Set<Object> in = new HashSet<>(own); in.add(EXCEPT_AT); for (int i = 1; i < l.length; i++) { final ExprOrOpArgNode[] p = ((OpApplNode) l[i]).getArgs(); if (!look(p[0], in) || !look(p[1], in)) return false; } return true;
       }

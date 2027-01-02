@@ -13,7 +13,7 @@ public class Names {
   }
   /** A set of numbers. */
   String s(int d, List<String> in) {
-    String x; switch (r.nextInt(d > 0 ? 9 : 5)) { case 0: x = "{" + n(0, in) + ", " + n(0, in) + "}"; break; case 1: x = "0.." + of("1", "2", n(0, in)); break; case 2: x = "{3, 1, 2}"; break; case 3: x = p(3) ? "{}" : "{" + n(0, in) + "}"; break; case 4: x = "UNION {{2, 0}, {" + n(0, in) + "}}"; break; case 5: x = "{q \\in 0..3 : q # " + n(0, in) + "}"; break; case 6: x = "(" + s(0, in) + " \\cup " + s(0, in) + ")"; break; case 7: x = "DOMAIN [q \\in {2, 1} |-> q]"; break; default: x = "Set(" + n(0, in) + ")"; }
+    String x; switch (r.nextInt(d > 0 ? 9 : 5)) { case 0: x = "{" + n(0, in) + ", " + n(0, in) + "}"; break; case 1: x = "(0.." + of("1", "2", n(0, in)) + ")"; break; case 2: x = "{3, 1, 2}"; break; case 3: x = p(3) ? "{}" : "{" + n(0, in) + "}"; break; case 4: x = "(UNION {{2, 0}, {" + n(0, in) + "}})"; break; case 5: x = "{q \\in 0..3 : q # " + n(0, in) + "}"; break; case 6: x = "(" + s(0, in) + " \\cup " + s(0, in) + ")"; break; case 7: x = "(DOMAIN [q \\in {2, 1} |-> q])"; break; default: x = "Set(" + n(0, in) + ")"; }
     if (bad && p(25)) x = of("7", "Nat", "\"text\"", "<<1>>"); return loud && p(2) ? "Print(\"set " + ++names + "\", " + x + ")" : x;
   }
   /** A set of tuples with `k` places. */
@@ -42,7 +42,7 @@ public class Names {
     String q = bounds(d - 1, in, more); return "{" + n(d - 1, more) + " : " + q + "}";
   }
   void model(Path dir, String m) throws Exception {
-    loud = !p(3); bad = p(3); String inner = "---- MODULE " + m + "i ----\n" + HEAD + "CONSTANT k\nVARIABLE v\nIn(a, c) == " + b(3, List.of("a", "c", "k", "v")) + "\nSet(a) == {a, k}\nMany(a) == " + all(2, List.of("a", "k", "v")) + "\n====\n".replaceAll("$", ""); Files.writeString(dir.resolve(m + "i.tla"), inner.replace("Fun(", "Fun(").replaceFirst("In\\(a, c\\)", "Fun(a, c) == a + c\nAsk(a, c) == a > c\nIn(a, c)"));
+    loud = !p(3); bad = p(3); String inner = "---- MODULE " + m + "i ----\n" + HEAD + "CONSTANT k\nVARIABLE v\nIn(a, c) == " + b(3, List.of("a", "c", "k", "v")) + "\nMany(a) == " + all(2, List.of("a", "k", "v")) + "\n====\n".replaceAll("$", ""); Files.writeString(dir.resolve(m + "i.tla"), inner.replace("Fun(", "Fun(").replaceFirst("In\\(a, c\\)", "Fun(a, c) == a + c\nAsk(a, c) == a > c\nSet(a) == {a, k}\nIn(a, c)"));
     StringBuilder t = new StringBuilder("---- MODULE " + m + " ----\n" + HEAD + "VARIABLES x, y, out\nSet(a) == {a, 1}\nFun(a, c) == a + c\nAsk(a, c) == a > c\nJ(p) == INSTANCE " + m + "i WITH k <- 1, v <- p\n"); for (int i = 0; i < 4; i++) t.append("D" + i + "(a, c) == " + (p(3) ? all(3, List.of("a", "c", "x")) : b(3, List.of("a", "c", "x", "y"))) + "\n");
     StringBuilder o = new StringBuilder(); for (int i = 0; i < 4; i++) o.append(i > 0 ? ", " : "").append("D" + i + "(" + of("x", "y", "1", "x'") + ", " + of("x", "2", "y") + ")"); o.append(", J(" + of("x", "y") + ")!In(x, 1), J(y)!Many(" + of("x", "2") + "), " + b(2, List.of("x", "y")));
     t.append("Con == " + b(2, List.of("x", "y")) + " \\/ TRUE\nInit == x = 0 /\\ y \\in 0..1 /\\ out = <<>>\nNext == x < 3 /\\ x' = x + 1 /\\ y' = (x + y) % 3 /\\ out' = <<" + o + ">>\n====\n"); Files.writeString(dir.resolve(m + ".tla"), t); Files.writeString(dir.resolve(m + ".cfg"), "INIT Init\nNEXT Next\n" + (p(3) ? "INVARIANT Con\n" : "") + "CHECK_DEADLOCK FALSE\n");

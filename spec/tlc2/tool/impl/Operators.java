@@ -126,10 +126,10 @@ final class Operators {
   }
   private static boolean steps(final Expr p) { return p.node instanceof OpApplNode && p.sort >= PLUS && p.sort <= MOD && p.value != null && (p.form == Forms.JAVA || p.form == 0) && ((OpApplNode) p.node).getOperator().java == p.sort; }
   /** Whether the result has room in 32 bits, and Java's method doesn't fail or do something else for these two; and the result. */
-  @Here private static boolean fits(final int k, final int x, final int y) {
+  @Here static boolean fits(final int k, final int x, final int y) {
     if (k == MOD || k == DIV) return x >= 0 && y > 0; final long r = k == PLUS ? (long) x + y : k == MINUS ? (long) x - y : (long) x * y; return r == (int) r;
   }
-  @Here private static int made(final int k, final int x, final int y) { return k == PLUS ? x + y : k == MINUS ? x - y : k == MOD ? x % y : k == DIV ? x / y : x * y; }
+  @Here static int made(final int k, final int x, final int y) { return k == PLUS ? x + y : k == MINUS ? x - y : k == MOD ? x % y : k == DIV ? x / y : x * y; }
   /** The same if the middle has to be worked out, or if Java's method has to do one of the steps. */
   private static int row(final Tool t, final Row w, final Context c, final Moment m) {
     final int[] l = w.steps; if (l.length > 2) t.ticks(l.length / 2 - 1); final Expr p = w.base; final int k = of(p); int x = 0, i = 0;

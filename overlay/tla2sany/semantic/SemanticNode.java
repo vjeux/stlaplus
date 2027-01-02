@@ -38,8 +38,6 @@ import tlc2.value.Values;
 public abstract class SemanticNode
  implements ASTConstants, ExploreNode, LevelConstants, Comparable<SemanticNode>, XMLExportable /* interface for exporting into XML */ {
 
-  private static final Object[] EmptyArr = new Object[0];
-
   /** sTLA+: what TLC's evaluator has to do for this expression; null as long as nobody has worked it out. */
   public volatile tlc2.tool.impl.Expr expr;
 
@@ -62,7 +60,6 @@ public abstract class SemanticNode
     myUID = number;
     this.kind = kind;
     this.stn = stn;
-    this.tools = EmptyArr;
   }
 
   public static String levelToString(int level) {
@@ -91,18 +88,19 @@ public abstract class SemanticNode
    * information.
    */
   public final Object getToolObject(int toolId) {
-    if (this.tools.length <= toolId) return null;
-    return tlc2.tool.impl.Later.now(this.tools[toolId]); // sTLA+
+    final Object[] t = this.tools; if (t == null || t.length <= toolId) return null; // sTLA+: null if nobody has written anything yet
+    return tlc2.tool.impl.Later.now(t[toolId]); // sTLA+
   }
   /** sTLA+: whether the value of this definition only comes when somebody asks for it, and nobody has. Whoever goes through all definitions, and wants to know no more than that each has one, asks this first. */
-  public final boolean later(final int toolId) { return this.tools.length > toolId && tlc2.tool.impl.Later.open(this.tools[toolId]); }
+  public final boolean later(final int toolId) { final Object[] t = this.tools; return t != null && t.length > toolId && tlc2.tool.impl.Later.open(t[toolId]); }
 
   /* Sets tool number toolId to obj.   */
   public final void setToolObject(int toolId, Object obj) {
     final tlc2.tool.impl.Expr e = this.expr; if (e != null) e.written(toolId); // sTLA+
-    if (this.tools.length <= toolId) {
+    final Object[] t = this.tools; // sTLA+: null for nobody, an array with no room was there before
+    if (t == null || t.length <= toolId) {
       Object[] newTools = new Object[toolId+1];
-      System.arraycopy(this.tools, 0, newTools, 0, this.tools.length);
+      if (t != null) System.arraycopy(t, 0, newTools, 0, t.length);
       this.tools = newTools;
     }
     this.tools[toolId] = obj;

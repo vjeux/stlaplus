@@ -56,12 +56,19 @@ public class LevelNode extends SemanticNode {
     super(kind, stn, number);
     // sTLA+: there are six sets for each node, and nearly all of them stay empty. Numbers, strings, and applications of operators are nearly all nodes: they begin with these, which nobody can change. OpApplNode makes its own where it needs them.
     final boolean few = kind == OpApplKind || kind == NumeralKind || kind == DecimalKind || kind == StringKind;
-    this.levelParams = few ? Params.NONE : new HashSet<>();
-    this.levelConstraints = few ? SetOfLevelConstraints.NONE : new SetOfLevelConstraints();
-    this.argLevelConstraints = few ? SetOfArgLevelConstraints.NONE : new SetOfArgLevelConstraints();
-    this.argLevelParams = few ? NO_ARGUMENTS : new HashSet<>();
-    this.allParams = few ? Params.NONE : new HashSet<>();
-    this.nonLeibnizParams = few ? Params.NONE : new HashSet<>();
+    if (few) {
+      this.levelParams = this.allParams = this.nonLeibnizParams = Params.NONE;
+      this.levelConstraints = SetOfLevelConstraints.NONE;
+      this.argLevelConstraints = SetOfArgLevelConstraints.NONE;
+      this.argLevelParams = NO_ARGUMENTS;
+    } else {
+      this.levelParams = new HashSet<>();
+      this.levelConstraints = new SetOfLevelConstraints();
+      this.argLevelConstraints = new SetOfArgLevelConstraints();
+      this.argLevelParams = new HashSet<>();
+      this.allParams = new HashSet<>();
+      this.nonLeibnizParams = new HashSet<>();
+    }
    }
 
   /**

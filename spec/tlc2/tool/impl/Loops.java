@@ -103,9 +103,9 @@ final class Loops implements ToolGlobals {
   @Apart private static Value each0(final Tool t, final Expr e, final Context c, final Moment m) {
     t.tick(); final int op = e.place; final Expr bound = e.one, body = e.two; final SymbolNode x = (SymbolNode) e.held; Value boundSet;
     if (e.sort == PLACES) {
-      t.tick(); final Value f = t.go(e.three, c, m); if (f instanceof TupleValue && ((TupleValue) f).elems.length <= TLCGlobals.setBound) return numbers(t, e, op, x, body, 1, ((TupleValue) f).elems.length, c, m); boundSet = domain((OpApplNode) bound.node, f, c);
+      t.tick(); final Value f = t.go(e.three, c, m); if (f instanceof TupleValue && ((TupleValue) f).elems.length <= TLCGlobals.setBound) return parts(t, e, op, x, body, 1, ((TupleValue) f).elems.length, c, m); boundSet = domain((OpApplNode) bound.node, f, c);
     } else boundSet = t.go(bound, c, m);
-    if (boundSet instanceof IntervalValue) { final IntervalValue i = (IntervalValue) boundSet; if ((long) i.high - i.low < TLCGlobals.setBound) return numbers(t, e, op, x, body, i.low, i.high, c, m); }
+    if (boundSet instanceof IntervalValue) { final IntervalValue i = (IntervalValue) boundSet; if ((long) i.high - i.low < TLCGlobals.setBound) return parts(t, e, op, x, body, i.low, i.high, c, m); }
     if (op == OPCODE_sso) {
       if (!(boundSet instanceof Reducible)) return new SetPredValue(x, boundSet, body.node, t, c, m.s0, m.s1, m.control, m.cm); final ValueVec l = new ValueVec(); final ValueEnumeration n = ((Enumerable) boundSet).elements();
       for (Value v; (v = n.nextElement()) != null; ) { final Context c1 = c.with(x, v); if (holds(t.go(body, c1, m), e, op, body, c1)) l.addElement(v); } return new SetEnumValue(l, boundSet.isNormalized(), m.cm);
@@ -162,8 +162,10 @@ final class Loops implements ToolGlobals {
     final int n = s.size(); if (op == OPCODE_soa) { final ValueVec l = new ValueVec(); for (int i = 0; i < n; i++) l.addElement(t.go(body, c.with(x, s.elementAt(i)), m)); return new SetEnumValue(l, false, m.cm); }
     final boolean end = op == OPCODE_be; for (int i = 0; i < n; i++) { final Context c1 = c.with(x, s.elementAt(i)); if (holds(t.go(body, c1, m), e, op, body, c1) == end) return end ? BoolValue.ValTrue : BoolValue.ValFalse; } return end ? BoolValue.ValFalse : BoolValue.ValTrue;
   }
+  /** The same for numbers, see `numbers`; many of them in parts, if the loop has some (`also`). */
+  @Here private static Value parts(final Tool t, final Expr e, final int op, final SymbolNode x, final Expr body, final int low, final int high, final Context c, final Moment m) { Object p = e.also; if (p == null || (long) high - low < Parts.LEAST) return numbers(t, e, op, x, body, low, high, c, m); if (!(p instanceof Parts)) { Parts.look(t, e); return numbers(t, e, op, x, body, low, high, c, m); } return ((Parts) p).all(t, op, low, high, c, m); }
   /** The same for the numbers from `low` to `high`. */
-  private static Value numbers(final Tool t, final Expr e, final int op, final SymbolNode x, final Expr body, final int low, final int high, final Context c, final Moment m) {
+  static Value numbers(final Tool t, final Expr e, final int op, final SymbolNode x, final Expr body, final int low, final int high, final Context c, final Moment m) {
     if (op == OPCODE_be || op == OPCODE_bf) { final boolean end = op == OPCODE_be; for (long i = low; i <= high; i++) { final Context c1 = c.with(x, IntValue.gen((int) i)); if (holds(t.go(body, c1, m), e, op, body, c1) == end) return end ? BoolValue.ValTrue : BoolValue.ValFalse; } return end ? BoolValue.ValFalse : BoolValue.ValTrue; }
     final ValueVec l = new ValueVec(); for (long i = low; i <= high; i++) { final Value v = IntValue.gen((int) i); final Context c1 = c.with(x, v); final Value b = t.go(body, c1, m); if (op == OPCODE_soa) l.addElement(b); else if (holds(b, e, op, body, c1)) l.addElement(v); } return new SetEnumValue(l, op == OPCODE_sso, m.cm);
   }

@@ -1,7 +1,6 @@
 package java.lang;
 
 import java.io.Raw;
-import java.util.Arrays;
 
 /**
  * Objects that stay in memory although nothing may refer to them any more: those of the classes that `Build.LASTING` in the translator names, and arrays that they once had. Methods do not tell
@@ -9,13 +8,20 @@ import java.util.Arrays;
  */
 public final class Lasting {
   private Lasting() { }
+  /** The list of all of them. It has parts, one for each thread at a time, and the first place of each part has the part before. This is the last one. */
   private static Object[] all;
-  private static int n, before;
+  private static int parts;
+  private static final int PART = 256;
 
   /** Every such object comes here when it is made, before its constructor runs. */
-  static synchronized void add(Object o) {
-    if (all == null) all = new Object[4096]; else if (n == all.length) all = Arrays.copyOf(all, n * 2);
-    all[n++] = o;
+  @Fx("gc") static native void add(Object o);
+  /** Gives this thread another part, because it has none or a full one. That it is in the list and that the thread has it is one step for `gather`. */
+  private static synchronized void more() {
+    Object[] l = new Object[PART];
+    l[0] = all;
+    all = l;
+    parts++;
+    Raw.part(l);
   }
 
   /**
@@ -23,12 +29,20 @@ public final class Lasting {
    * Finding out who can be reached takes a collection, so this waits until there is something to gain: a few specifications later, or sooner where the heap is small.
    */
   public static synchronized void forget() {
-    if (n - before < Math.min(5000, Runtime.getRuntime().maxMemory() >> 15)) return;
-    Raw.collect(all);
-    int k = 0;
-    for (int i = 0; i < n; i++) if (all[i] != null) all[k++] = all[i];
-    Arrays.fill(all, k, n, null);
-    n = before = k;
+    if ((parts - 1) * PART >= Math.min(5000, Runtime.getRuntime().maxMemory() >> 15)) gather();
+  }
+  /** Leaves only those in the list that somebody else can reach. */
+  private static synchronized void gather() { Raw.collect(one()); }
+  /** Makes one part of all of them, and nobody writes into that one. No thread writes into its old one any more, and who wants another one waits until this is done. */
+  private static synchronized Object[] one() {
+    Raw.apart();
+    int k = 1;
+    for (Object[] p = all; p != null; p = (Object[]) p[0]) for (int i = 1; i < p.length; i++) if (p[i] != null) k++;
+    Object[] l = new Object[k];
+    for (Object[] p = all; p != null; p = (Object[]) p[0]) for (int i = 1; i < p.length; i++) if (p[i] != null) l[--k] = p[i];
+    all = l;
+    parts = 1;
+    return l;
   }
 
   /**

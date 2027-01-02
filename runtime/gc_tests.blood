@@ -657,6 +657,157 @@ const WAYS: u32 = 7
 test "a list that forgets, 60 blocks" { let (went, stayed) = provide { Os, std.Unsafe } { forgetting(60, 0, 1500, 20) }; assert went > 1000 && stayed > 1000 }
 test "a list that forgets, forced collections" { let (went, stayed) = provide { Os, std.Unsafe } { forgetting(60, 25, 1000, 10) }; assert went > 300 && stayed > 300 }
 
+/// Objects that nobody has but the list of those that stay (`Lasting.add`), made by five threads in turn: they have to be there after each collection, also when their thread has ended and another one has its number. `fill` puts an array into a new object, and then another one: the first
+/// one stays, too. `Lasting.gather` takes away what nobody has on a shadow stack, and the list has nothing else then. Answers how many were in the list, and how many of them were gone at last.
+@overflow(wrap) fn staying(blocks: u32, stress: u32, steps: u32, seeds: u64) -> (u64, u64) needs { Os, std.Unsafe } {
+    let lab = Lab.new(blocks, 0, stress)
+    let vm = lab.vm
+    let made_: u64 = 0
+    let went: u64 = 0
+    let seed: u64 = 0
+    while seed < seeds {
+        lab.empty()
+        Lasting.all__set(Arr.null, vm)
+        Lasting.parts_set(0, vm)
+        let r = seed * 32452843 + 5
+        // What is in the list, by what the test knows, and the word of a shadow stack that has it, too, or 0.
+        let there: Vec<Piece> = Vec.new()
+        let slot: Vec<u32> = Vec.new()
+        let id: u32 = 1
+        while id <= 5 { let th = lab.thread(id); th.sp = vm.t(id, T_BASE) + 48; th.outside(vm); id += 1 }
+        let i: u32 = 0
+        while i < steps {
+            vm.st(G_TIGHT, 0)
+            id = 1 + next(mut r) % 5
+            let base = vm.t(id, T_BASE)
+            let th = Th { sp: base + 48, limit: base + KEEP, low: 0, id: id, round: 0xffffffff, cur: 0, end: 0, big: 0, bigEnd: 0, line: 0, lineEnd: 0, count: 0, gapAt: 0, gapEnd: 0, spare: 0, full: 0 }
+            th.inside(vm)
+            let k = next(mut r) % 100
+            let free: u32 = 3 + next(mut r) % 40
+            let a: Vec<Piece> = Vec.new()
+            if k < 55 {
+                // One that the thread may go on to have.
+                assert vm.piece(3 + next(mut r) % 30, i + 1, base, mut a, mut th)
+                assert (try { Lasting.add(Object { r: a[0].at }, vm, mut th)?; true } catch { x => false })
+                there.push(a[0])
+                if next(mut r) % 4 == 0 && vm.ld(base + free) == 0 { vm.st(base + free, a[0].at); slot.push(base + free) } else { slot.push(0) }
+            } else if k < 70 {
+                let o = try { Arr.new(1, C_Object, vm, mut th)?.keep(base, 1, vm) } catch { x => Arr.null }
+                assert o.r != 0
+                let j: u32 = 0
+                while j < 3 {
+                    assert vm.piece(3 + next(mut r) % 30, (i << 2) | j, base, mut a, mut th)
+                    // The same one twice is nothing new.
+                    assert (try { fill(o.r + 3, a[j.to_u64()].at, vm, mut th)?; fill(o.r + 3, a[j.to_u64()].at, vm, mut th)?; true } catch { x => false })
+                    vm.wrote(o.r)
+                    if j > 0 { there.push(a[j.to_u64() - 1]); slot.push(0) }
+                    j += 1
+                }
+            } else if k < 80 {
+                let q: u64 = 0
+                while q < slot.len() { if slot[q] == base + free { slot[q] = 0 }; q += 1 }
+                vm.st(base + free, 0)
+            } else if k < 95 { th.collect(vm) } else if k < 98 {
+                // This thread ends. The next one with its number has nothing on its stack, and what it makes goes on in the same part.
+                let q: u64 = 0
+                while q < slot.len() { if slot[q] > base && slot[q] < base + 48 { slot[q] = 0 }; q += 1 }
+                th.outside(vm)
+                vm.setT(id, T_STATE, FREE)
+                th = lab.thread(id)
+                th.sp = base + 48
+            } else if Lasting.parts_(vm) > 0 {
+                vm.st(base, 0)
+                vm.st(base + 1, 0)
+                assert (try { Lasting.gather(vm, mut th)?; true } catch { x => false })
+                let rest: Vec<Piece> = Vec.new()
+                let kept: Vec<u32> = Vec.new()
+                let q: u64 = 0
+                while q < there.len() { if slot[q] != 0 { rest.push(there[q]); kept.push(slot[q]) }; q += 1 }
+                went += there.len() - rest.len()
+                there = rest
+                slot = kept
+            }
+            vm.st(base, 0)
+            vm.st(base + 1, 0)
+            th.outside(vm)
+            if i % 16 == 0 || k >= 80 { assert vm.whole(there); assert vm.listed() == there.len() }
+            i += 1
+        }
+        made_ += there.len()
+        seed += 1
+    }
+    (made_ + went, went)
+}
+/// An array of bytes with `n` words and its number in all of them. The first word of the stack has it until the next one is made.
+@overflow(wrap) fn VM.piece(vm: VM, n: u32, mark: u32, base: u32, mut have: Vec<Piece>, mut th: Th) -> bool needs { Os } {
+    let p = try { alloc(A_BYTE, n, vm, mut th)? } catch { x => 0 }
+    if p == 0 { return false }
+    vm.st(p + 1, (n - 2) * 4)
+    let i: u32 = 2
+    while i < n { assert vm.ld(p + i) == 0; vm.st(p + i, mark); i += 1 }
+    vm.st(base, p)
+    have.push(Piece { at: p, words: n, mark: mark })
+    true
+}
+/// How many objects are in the list of those that stay.
+@overflow(wrap) fn VM.listed(vm: VM) -> u64 {
+    let n: u64 = 0
+    let l = Lasting.all__(vm).r
+    while l != 0 { let k: u32 = 1; while k < vm.ld(l + 1) { if vm.ld(l + 3 + k) != 0 { n += 1 }; k += 1 }; l = vm.ld(l + 3) }
+    n
+}
+/// The same with two to eight threads at once: each one makes objects that only the list has, and looks at its own now and then. In between somebody makes one part of all (`Lasting.one`), while the others go on. At the end the list has what all of them have made, and nothing else: who is in the middle of writing into a part that is taken away would lose one.
+@overflow(wrap) fn Lab.stays(lab: Lab, id: u32, steps: u32, seed: u64) -> u64 needs { Os } {
+    let vm = lab.vm
+    let th = lab.thread(id)
+    let base = vm.t(id, T_BASE)
+    th.sp = base + 48
+    let have: Vec<Piece> = Vec.new()
+    let r = seed * 1000003 + id.to_u64() * 7919 + 1
+    let i: u32 = 0
+    while i < steps {
+        th.poll(vm)
+        let k = next(mut r) % 4000
+        if k < 3000 {
+            assert vm.piece(3 + next(mut r) % 12, (id << 24) | i, base, mut have, mut th)
+            assert (try { Lasting.add(Object { r: have[have.len() - 1].at }, vm, mut th)?; true } catch { x => false })
+            vm.st(base, 0)
+        } else if k < 3020 { th.collect(vm) } else if k < 3060 { if Lasting.parts_(vm) > 0 { assert (try { let _ = Lasting.one(vm, mut th)?; true } catch { x => false }) } } else if k < 3070 { assert vm.whole(have) }
+        i += 1
+    }
+    assert vm.whole(have)
+    th.outside(vm)
+    vm.setT(id, T_STATE, FREE)
+    have.len()
+}
+@overflow(wrap) fn stayingTogether(blocks: u32, stress: u32, steps: u32, seeds: u64) -> u64 needs { Os, std.tasks.Tasks, std.Unsafe } {
+    let lab = Lab.new(blocks, 0, stress)
+    let all = std.sync.Atomic.new(0u64)
+    let before: u64 = 0
+    let seed: u64 = 0
+    while seed < seeds {
+        lab.empty()
+        Lasting.all__set(Arr.null, lab.vm)
+        Lasting.parts_set(0, lab.vm)
+        let threads = 2 + (seed % 7).to_u32()
+        scope {
+            let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            let id: u32 = 1
+            while id <= threads { let me = id; let s = seed; tasks.push_linear(fork { let _ = all.fetch_add(lab.stays(me, steps, s), std.sync.Ordering.SeqCst) }); id += 1 }
+            tasks.drain_with() { move t => t.join_ok() }
+        }
+        let now = all.load(std.sync.Ordering.SeqCst)
+        assert lab.vm.listed() == now - before
+        before = now
+        seed += 1
+    }
+    before
+}
+test "objects that stay, 60 blocks" { let (made_, went) = provide { Os, std.Unsafe } { staying(60, 0, 3000, 30) }; assert made_ > 30000 && went > 10000 }
+test "objects that stay, forced collections" { let (made_, went) = provide { Os, std.Unsafe } { staying(60, 20, 2000, 15) }; assert made_ > 10000 && went > 3000 }
+test "objects that stay, 2 to 8 threads at once" { let n = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os, std.Unsafe } { stayingTogether(200, 0, 6000, 28) }; assert n > 100000 }
+test "objects that stay, 2 to 8 threads at once, forced collections" { let n = provide { std.tasks.Tasks = std.tasks.PoolTasks, Os, std.Unsafe } { stayingTogether(200, 300, 3000, 14) }; assert n > 20000 }
+
 /// `VM.soften`: arrays whose elements go when a collection goes through everything, some of them large. The test has up to six of them, and lets go of one now and then: something else is in its place soon, and nobody may empty that.
 /// Answers how many collections emptied them, how many left them as they were, how many elements these kept that nobody else had, and how often there was no memory.
 @overflow(wrap) fn softened(blocks: u32, stress: u32, steps: u32, seeds: u64, tight_: bool = false) -> (u64, u64, u64, u64) needs { Os, std.Unsafe } {

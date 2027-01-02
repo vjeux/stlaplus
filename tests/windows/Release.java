@@ -11,10 +11,15 @@ import java.util.regex.Pattern;
  *     java Release.java stla-windows-x86_64.zip VERSION MODELS ANSWERS OUT [JOBS]
  *
  * With an address in place of the archive, it is downloaded as the README says it: for right after a release. With a program, only the models are run. ANSWERS is what `Ref.java` wrote with Java on Windows. What may differ: lines about progress and times, the files of the queue that Java leaves behind, and `RecDeep`, where Java's stack is full. A model that Java was not through with is left out, and named. The exit code is 0 only if everything is right: a failure of this program is wrong, too, and so is everything that takes longer than 45 minutes.
+ *
+ * A model that is wrong, or not through after `-Dlimit=60` seconds (and four times as long as Java, if `Ref.java` wrote how long that was), is named at once, and every five minutes a line says how many are through and which ones are running, and for how long. So if the 45 minutes are over, the last lines say where it was.
  */
 public class Release {
   static final java.nio.charset.Charset BYTES = StandardCharsets.ISO_8859_1;
   static int bad;
+  /** What runs at the moment, and since when; how many are through, of how many. */
+  static final Map<String, Long> running = new ConcurrentHashMap<>(); static final java.util.concurrent.atomic.AtomicInteger through = new java.util.concurrent.atomic.AtomicInteger(); static volatile int all; static final long BEGIN = System.nanoTime(); static final int LIMIT = Integer.getInteger("limit", 60);
+  static String where() { long now = System.nanoTime(); StringJoiner j = new StringJoiner(", "); new TreeMap<>(running).forEach((n, t) -> j.add(n + " for " + (now - t) / 1000000000L + " s")); return through + " of " + all + " models are through after " + (now - BEGIN) / 1000000000L + " s, running: " + (running.isEmpty() ? "none" : j); }
   static void say(boolean right, String what) { if (!right) bad++; System.out.println((right ? "right: " : "WRONG: ") + what); }
   static String run(Path dir, int limit, int[] code, String... c) throws Exception {
     Path o = Files.createTempFile("out", ".txt");
@@ -87,7 +92,7 @@ public class Release {
   }
 
   public static void main(String[] a) {
-    Thread end = new Thread(() -> { try { Thread.sleep(45 * 60000L); } catch (InterruptedException e) { return; } System.out.println("THIS ARCHIVE MUST NOT BE PUBLISHED: not through after 45 minutes"); Runtime.getRuntime().halt(1); });
+    Thread end = new Thread(() -> { try { for (int i = 1; i <= 9; i++) { Thread.sleep(5 * 60000L); System.out.println(where()); } } catch (InterruptedException e) { return; } System.out.println("THIS ARCHIVE MUST NOT BE PUBLISHED: not through after 45 minutes"); System.out.flush(); Runtime.getRuntime().halt(1); });
     end.setDaemon(true);
     end.start();
     try { check(a); } catch (Throwable e) { e.printStackTrace(System.out); System.out.println("THIS ARCHIVE MUST NOT BE PUBLISHED: the check itself failed"); System.exit(1); }
@@ -107,29 +112,12 @@ public class Release {
         if (n.equals("RecDeep")) continue;
         if (!Files.exists(answers.resolve(n + ".end")) || Files.readAllLines(answers.resolve(n + ".end"), BYTES).get(1).equals("LATE")) { without.add(n); continue; }
         f.put(n, x.submit(() -> {
-          Path d = folder(models); // a class of the user's own stands beside the module
-          try {
-            Files.copy(p, d.resolve(n + ".cfg"));
-            int[] c = new int[1];
-            // The options that the answers were made with.
-            String[] words = Files.readAllLines(answers.resolve(n + ".end"), BYTES).get(0).split(" ");
-            // The estimate of TLC's probability costs time, so the program only prints it if somebody asks.
-            List<String> l = new ArrayList<>(List.of(exe.toString(), "-XX:+UseSerialGC", "-Xmx1g", "-Xss8m", "-Dstla.compile.estimate=true"));
-            l.addAll(List.of(words));
-            String o = run(d, 180, c, l.toArray(new String[0]));
-            Files.writeString(out.resolve(n + ".txt"), o, BYTES);
-            List<String> head = Files.readAllLines(answers.resolve(n + ".end"), BYTES);
-            int want = Integer.parseInt(head.get(1).replaceAll("[^-0-9]", ""));
-            if (c[0] == Integer.MIN_VALUE) return "not through after 180 seconds";
-            if ((c[0] & 255) != (want & 255)) return "exit code " + c[0] + " and not " + want;
-            List<String> u = plain(Files.readString(answers.resolve(n + ".out"), BYTES), head.get(2).substring(3)), v = plain(o, d.toString());
-            for (int i = 0; i < Math.max(u.size(), v.size()); i++) { String q = i < u.size() ? u.get(i) : "(end)", r = i < v.size() ? v.get(i) : "(end)"; if (!q.equals(r)) return "line " + (i + 1) + " is\n    " + r + "\n  and not\n    " + q; }
-            Files.delete(out.resolve(n + ".txt"));
-            return null;
-          } finally { clean(d); }
+          Path d = folder(models); running.put(n, System.nanoTime()); String said = "the check failed"; // a class of the user's own stands beside the module
+          try { return said = judged(exe, p, n, d, answers, out); } finally { running.remove(n); through.incrementAndGet(); if (said != null) synchronized (Release.class) { System.out.println("  " + n + ": " + said.split("\n")[0]); } clean(d); }
         }));
       }
     }
+    all = f.size();
     int same = 0;
     for (var e : f.entrySet()) {
       String r;
@@ -141,5 +129,27 @@ public class Release {
     say(same == f.size() && same > 0, same + " of " + f.size() + " models as TLC in Java on Windows");
     System.out.println(bad == 0 ? "This archive is right." : "THIS ARCHIVE MUST NOT BE PUBLISHED: " + bad + " wrong");
     System.exit(bad == 0 ? 0 : 1);
+  }
+
+  /** Null if the program says the same for this model as TLC in Java did, and ends in time; else what is different. */
+  static String judged(Path exe, Path p, String n, Path d, Path answers, Path out) throws Exception {
+    Files.copy(p, d.resolve(n + ".cfg"));
+    int[] c = new int[1];
+    // The options that the answers were made with.
+    String[] words = Files.readAllLines(answers.resolve(n + ".end"), BYTES).get(0).split(" ");
+    // The estimate of TLC's probability costs time, so the program only prints it if somebody asks.
+    List<String> l = new ArrayList<>(List.of(exe.toString(), "-XX:+UseSerialGC", "-Xmx1g", "-Xss8m", "-Dstla.compile.estimate=true"));
+    l.addAll(List.of(words));
+    List<String> head = Files.readAllLines(answers.resolve(n + ".end"), BYTES);
+    int limit = LIMIT; for (String h : head) if (h.matches("ms \\d+")) limit = Math.max(limit, (int) (4 * Long.parseLong(h.substring(3)) / 1000));
+    String o = run(d, limit, c, l.toArray(new String[0]));
+    Files.writeString(out.resolve(n + ".txt"), o, BYTES);
+    int want = Integer.parseInt(head.get(1).replaceAll("[^-0-9]", ""));
+    if (c[0] == Integer.MIN_VALUE) return "not through after " + limit + " seconds";
+    if ((c[0] & 255) != (want & 255)) return "exit code " + c[0] + " and not " + want;
+    List<String> u = plain(Files.readString(answers.resolve(n + ".out"), BYTES), head.get(2).substring(3)), v = plain(o, d.toString());
+    for (int i = 0; i < Math.max(u.size(), v.size()); i++) { String q = i < u.size() ? u.get(i) : "(end)", r = i < v.size() ? v.get(i) : "(end)"; if (!q.equals(r)) return "line " + (i + 1) + " is\n    " + r + "\n  and not\n    " + q; }
+    Files.delete(out.resolve(n + ".txt"));
+    return null;
   }
 }

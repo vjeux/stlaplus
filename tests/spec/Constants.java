@@ -34,10 +34,10 @@ public class Constants {
     }
   }
   String s(int d, List<String> in) {
-    if (d <= 0) return of("{1, 2}", "0..2", "{3}"); Def f = p(3) ? null : some('s', 6); if (f != null) return call(f, d, in); String x = "x" + ++names; List<String> more = new ArrayList<>(in); more.add(x);
+    if (d <= 0) return of("{1, 2}", "(0..2)", "{3}"); Def f = p(3) ? null : some('s', 6); if (f != null) return call(f, d, in); String x = "x" + ++names; List<String> more = new ArrayList<>(in); more.add(x);
     switch (r.nextInt(6)) {
       case 0: return "{" + x + " \\in 0..3 : " + b(d - 1, more) + "}"; case 1: return "{" + n(d - 1, more) + " : " + x + " \\in 0..2}"; case 2: return "(" + s(d - 1, in) + " \\cup " + s(d - 1, in) + ")";
-      case 3: return "{" + n(d - 1, in) + ", " + n(d - 1, in) + "}"; case 4: return "UNION {{" + x + ", " + n(d - 1, more) + "} : " + x + " \\in 0..1}"; default: return "(" + s(d - 1, in) + " \\ {" + n(0, in) + "})";
+      case 3: return "{" + n(d - 1, in) + ", " + n(d - 1, in) + "}"; case 4: return "(UNION {{" + x + ", " + n(d - 1, more) + "} : " + x + " \\in 0..1})"; default: return "(" + s(d - 1, in) + " \\ {" + n(0, in) + "})";
     }
   }
   String f(int d, List<String> in) { if (d <= 0) return "[z \\in 0..2 |-> z]"; Def f = p(3) ? null : some('f', 6); if (f != null) return call(f, d, in); String x = "x" + ++names; List<String> more = new ArrayList<>(in); more.add(x); return p(3) ? "[" + f(d - 1, in) + " EXCEPT ![1] = @ + " + n(d - 1, in) + "]" : "[" + x + " \\in 0..2 |-> " + n(d - 1, more) + "]"; }

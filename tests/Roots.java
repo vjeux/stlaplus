@@ -387,11 +387,13 @@ public class Roots {
     // Fields that are written by `_put`, which registers what was there. Who writes one in another way makes a mistake, see `change`.
     for (Fn f : l) if (f.field != null && !f.isStatic && f.ret.endsWith("Arr") && stay.contains(f.name.substring(0, f.name.indexOf('.')))) {
       String n = f.name.substring(f.name.indexOf('.') + 1);
-      Fn g = fns.get(f.name.substring(0, f.name.length() - n.length()) + n + "put");
-      if (g == null) continue;
-      if (!Arrays.stream(g.toks, g.from, g.to).map(y -> y.s).collect(Collectors.joining(" ")).matches("\\{ replace \\( this \\. r \\+ \\d+ , v \\. r , vm , mut th \\) \\? ; vm \\. wrote \\( this \\. r \\) \\}")) { bad++; System.out.println(g.name + " does not register what was there"); }
+      Fn g = fns.get(f.name.substring(0, f.name.length() - n.length()) + n + "put"), o = fns.get(f.name + "own");
+      if (g == null && o == null) continue;
+      if (g != null && !Arrays.stream(g.toks, g.from, g.to).map(y -> y.s).collect(Collectors.joining(" ")).matches("\\{ replace \\( this \\. r \\+ \\d+ , v \\. r , vm , mut th \\) \\? ; vm \\. wrote \\( this \\. r \\) \\}")) { bad++; System.out.println(g.name + " does not register what was there"); }
       replaced.add(f.name);
+      if (o != null && !Arrays.stream(o.toks, o.from, o.to).map(y -> y.s).collect(Collectors.joining(" ")).matches("\\{ fill \\( this \\. r \\+ \\d+ , v \\. r , vm , mut th \\) \\? ; vm \\. wrote \\( this \\. r \\) \\}")) { bad++; System.out.println(o.name + " does not do what `fill` does"); }
     }
+    bad += own(l, stay);
     // Most collections leave out what is old. So whoever writes a reference into an object says so (`VM.wrote` in runtime/heap.blood), unless it is one to an object that stays in any case, or the collector always looks at the object. The setters for new objects do not say so: who uses them is looked at below.
     java.util.Set<String> busy = busy(t, name, number, facts);
     int[] says = new int[4];
@@ -412,6 +414,46 @@ public class Roots {
     System.out.printf("%d classes whose objects stay, made in %d functions, %d arrays that others can replace%n", stay.size(), made, replaced.size());
     return bad;
   }
+  /**
+   * `FIELD_own` writes an array into an object without asking whether another thread does the same: right only as long as no other code has the object. So each of them has to stand in a constructor, for its own object, before the first place that lets the object out. And if there is such a
+   * place in a constructor with one of them, a fence has to stand before it: who gets the object there finds the arrays finished. Other constructors of the same object count like their own text.
+   */
+  static int own(List<Fn> l, java.util.Set<String> stay) {
+    int bad = 0, n = 0, lets = 0;
+    // Who finds an object in the field of another one, without a lock, sees it finished: a fence stands between its constructor and the end of each function that makes one.
+    for (Fn f : l) if (f.name.matches("\\w+\\.new(_.*)?")) {
+      int made = -1, fence = -1; for (int i = f.from; i < f.to - 1; i++) { if (f.toks[i].s.startsWith("init") && f.toks[i - 1].s.equals(".") && f.toks[i + 1].s.equals("(") || f.toks[i].s.equals("alloc")) made = i; if (f.toks[i].s.equals("published")) fence = i; }
+      if (made >= 0 && fence < made) { bad++; System.out.println(f.file + ":" + f.line + ": " + f.name + ": no fence behind the constructor"); }
+    }
+    for (Fn f : l) {
+      int first = shown(f, new HashSet<>()), last = -1;
+      for (int i = f.from; i < f.to - 1; i++) if (f.toks[i].kind == 'a' && f.toks[i].s.endsWith("_own") && f.toks[i + 1].s.equals("(") && f.toks[i - 1].s.equals(".")) {
+        n++; last = i;
+        if (!maker(f.name) || !f.toks[i - 2].s.equals("this") && !f.toks[i - 3].s.equals("this") && !(f.toks[i - 2].s.equals("}") && f.toks[i - 4].s.equals(".") && f.toks[i - 5].s.equals("this"))) { bad++; System.out.println(f.file + ":" + f.toks[i].line + ": " + f.name + ": an array for an object that others can have"); }
+        else if (i > first) { bad++; System.out.println(f.file + ":" + f.toks[i].line + ": " + f.name + ": an array for an object that others could get in line " + f.toks[first].line); }
+      }
+      if (last < 0 || first == Integer.MAX_VALUE) continue;
+      lets++;
+      boolean fence = false; for (int i = last; i < first; i++) fence |= f.toks[i].s.equals("published");
+      if (!fence) { bad++; System.out.println(f.file + ":" + f.toks[first].line + ": " + f.name + ": no fence before others can get the object"); }
+    }
+    System.out.printf("%d arrays for objects that nobody else has yet, in constructors of which %d show their object later%n", n, lets);
+    return bad;
+  }
+  /** The place in a constructor where other code can get its object for the first time: `this` that is not before one of its own fields and not the object of another constructor that keeps it to itself. */
+  static int shown(Fn f, java.util.Set<String> on) {
+    for (int i = f.from; i < f.to; i++) if (f.toks[i].s.equals("this") && f.toks[i].kind == 'a') {
+      int k = i + 1, from = i; if (f.toks[k].s.equals(".") && f.toks[k + 1].s.equals("r") && f.toks[k + 2].s.equals("}")) { k += 3; while (!f.toks[from].s.equals("{")) from--; from--; } // `C { r: this.r }`
+      if (f.toks[k].s.equals(".") && f.toks[k + 1].s.matches("\\w+_(own|put|set|new|init)?") && f.toks[k + 2].s.equals("(")) continue;
+      // `vm.again(this.r)` only says to the collector that somebody writes into it.
+      if (f.toks[i - 1].s.equals("(") && f.toks[i - 2].s.equals("again") && f.toks[i - 4].s.equals("vm")) continue;
+      if (f.toks[k].s.equals(".") && f.toks[k + 1].s.matches("nn|r") || f.toks[k].s.equals(".") && f.toks[k + 1].s.startsWith("init")) { Fn g = f.toks[k + 1].s.startsWith("init") ? fns.get(f.name.substring(0, f.name.indexOf('.') + 1) + f.toks[k + 1].s) : null; if (g != null && maker(g.name) && quiet(g, on)) continue; return i; }
+      if (f.toks[from - 1].s.equals("(") && f.toks[from - 2].s.startsWith("init") && f.toks[from - 3].s.equals(".") && (f.toks[k].s.equals(",") || f.toks[k].s.equals(")"))) { Fn g = fns.get(f.toks[from - 4].s + "." + f.toks[from - 2].s); if (g != null && maker(g.name) && quiet(g, on)) continue; }
+      return i;
+    }
+    return Integer.MAX_VALUE;
+  }
+  private static boolean quiet(Fn g, java.util.Set<String> on) { return on.add(g.name) && shown(g, on) == Integer.MAX_VALUE; }
   /** The classes whose objects the collector looks at each time: `busy` in the generated code, and `busyUser` for the user's classes below them. All classes below one have to be in it, too. */
   static java.util.Set<String> busy(String t, Map<Integer, String> name, Map<String, Integer> number, int[] facts) {
     java.util.Set<String> r = new HashSet<>();
@@ -804,8 +846,8 @@ public class Roots {
       } else fails();
       if (g.never) { s = null; return V.plain("?"); }
       if (gc) collect(true);
-      // From now on it stays: the object does, and before another array takes its place, `_put` registers it. The translator relies on that for the value of `o.f = a`.
-      if (fn.endsWith("_put") && replaced.contains(fn.substring(0, fn.length() - 3)) && k.args.get(0) instanceof Name) { Integer id = find(((Name) k.args.get(0)).s); if (id != null) s.v.put(id, V.fixed(s.v.get(id).type)); }
+      // From now on it stays: the object does, and before another array takes its place, `_put` and `_own` register it. The translator relies on that for the value of `o.f = a`.
+      if ((fn.endsWith("_put") || fn.endsWith("_own")) && replaced.contains(fn.substring(0, fn.length() - 3)) && k.args.get(0) instanceof Name) { Integer id = find(((Name) k.args.get(0)).s); if (id != null) s.v.put(id, V.fixed(s.v.get(id).type)); }
       if (fn.equals("alloc")) return V.plain("alloc");
       if (!isRef(g.ret)) return V.plain(g.ret);
       if (g.runtime || !g.tight) return V.fresh(g.ret);

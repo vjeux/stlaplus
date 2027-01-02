@@ -79,7 +79,8 @@ final class Forms implements ToolGlobals {
   private static void parts(final Tool t, final Expr e, final Expr[] l) { e.held = name(t, l[0]); e.also = l.length > 1 ? name(t, l[1]) : null; e.value = null; if (l.length == 2 && stands(t, e, l[1]) && !(e.value instanceof IntValue)) e.value = null; }
 
   /** Whether this is the first time that somebody comes to this node. */
-  static boolean first(final Expr e) { synchronized (SymbolNode.class) { if (e.form != 0 || e.way != 0) return false; e.form = ONCE; return true; } }
+  static boolean first(final Expr e) { synchronized (SymbolNode.class) { if (e.form != 0 || e.way != 0) return false; e.form = ONCE; firsts++; return true; } }
+  /** How often that was so: the first time, a call of a small definition counts as some expressions more than later. Only tests ask for it, see `Answers.checks`. */ static int firsts;
   /** Looks at a node for the first time, or once more after `SymbolNode.bind`. The tool has to be ready. The lock: see `SymbolNode.unbound`. */
   static void look(final Tool t, final Expr e) {
     synchronized (SymbolNode.class) {
@@ -237,7 +238,7 @@ final class Forms implements ToolGlobals {
       case OPCODE_cl: return ALL; case OPCODE_dl: return ANY; case OPCODE_se: if (firm(t, e, q, true)) return FIRM; e.value = null; e.known = fixed(q); return SET; case OPCODE_exc: e.one = in(t, e, l[0]); e.known = updates(t, e, l); return EXCEPT; case OPCODE_domain: return DOMAIN;
       case OPCODE_fa: if (l.length != 2) return OTHER; if (!stands(t, e, q[1])) e.value = null; return APPLY;
       case OPCODE_in: case OPCODE_notin: e.sort = (byte) Loops.of(a, k); if (e.sort == Loops.FIELDS && Claims.brings) e.sort = Loops.NONE; /* a record from an operator of the user's can say that its names are in order when they aren't, and then TLC doesn't find each of them */ if (e.sort == Loops.WORDS) e.known = Loops.words(t, e, ((OpApplNode) l[1]).getArgs()); return k == OPCODE_in ? IN : NOTIN;
-      case OPCODE_be: case OPCODE_bf: case OPCODE_soa: case OPCODE_sso: if (Loops.of(a, k) < Loops.PLACES) return OTHER; e.sort = (byte) Loops.of(a, k); e.place = k; e.held = Loops.bound(a); e.one = Expr.of(a.getBdedQuantBounds()[0]); e.two = Expr.of(l[0]); if (e.sort == Loops.PLACES) e.three = Expr.of(((OpApplNode) e.one.node).getArgs()[0]); e.known = Reads.of(t, e, EACH); return EACH;
+      case OPCODE_be: case OPCODE_bf: case OPCODE_soa: case OPCODE_sso: if (Loops.of(a, k) < Loops.PLACES) return OTHER; e.sort = (byte) Loops.of(a, k); e.place = k; e.held = Loops.bound(a); e.one = Expr.of(a.getBdedQuantBounds()[0]); e.two = Expr.of(l[0]); if (e.sort == Loops.PLACES) e.three = Expr.of(((OpApplNode) e.one.node).getArgs()[0]); e.known = Reads.of(t, e, EACH); e.also = Parts.LATER; return EACH;
       case OPCODE_cup: case OPCODE_cap: case OPCODE_setdiff: case OPCODE_subseteq: case OPCODE_equiv: case OPCODE_subset: case OPCODE_union: e.place = k; return SETS;
       case OPCODE_bc: if (Loops.of(a, k) != Loops.EACH) return OTHER; e.held = Loops.bound(a); e.one = in(t, e, a.getBdedQuantBounds()[0]); e.two = in(t, e, l[0]); e.known = Reads.of(t, e, CHOOSE); return CHOOSE;
       case OPCODE_fc: case OPCODE_nrfs: if (Loops.of(a, k) != Loops.EACH) return OTHER; e.held = Loops.bound(a); e.one = in(t, e, a.getBdedQuantBounds()[0]); e.two = in(t, e, l[0]); e.known = Reads.of(t, e, FUNCTION); return FUNCTION;
