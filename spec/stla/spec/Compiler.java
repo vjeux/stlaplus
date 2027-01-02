@@ -292,7 +292,7 @@ final class Compiler implements ToolGlobals {
       default: {
         if (op > OPCODE_cdot) { u.strange = true; for (ExprOrOpArgNode x : args) if (x != null) look(x, NOW, new Uses()); return; } // nobody does this here, but what stands in it says how TLC has the values
         if (op == OPCODE_fc || op == OPCODE_nrfs || op == OPCODE_rfs) { u.makes = true; q.odd = q.odd || odd(a); }
-        ExprNode[] b = a.getBdedQuantBounds(); if (b == null && a.getUnbdedQuantSymbols() == null) { for (ExprOrOpArgNode x : args) look(x, at, u); return; }
+        ExprNode[] b = a.getBdedQuantBounds(); if ((b == null || b.length == 0) && a.getUnbdedQuantSymbols() == null) { for (ExprOrOpArgNode x : args) look(x, at, u); return; }
         if (b != null) for (ExprNode x : b) look(x, at, u);
         Uses n = new Uses(); for (ExprOrOpArgNode x : args) look(x, NOW, n);
         if (a.getBdedQuantSymbolLists() != null) for (FormalParamNode[] l : a.getBdedQuantSymbolLists()) for (FormalParamNode x : l) n.names.remove(x);

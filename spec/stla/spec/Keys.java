@@ -46,14 +46,23 @@ final class Keys {
   static boolean can(Tool t) { return can(t, new Pure(t)); }
   private static boolean can(Tool t, Pure q) { SemanticNode v = t.getViewSpec(); IMVPerm[] p = t.hasSymmetry() ? TLCStateMut.permutations() : null; return (v != null || p != null) && (p == null || p.length <= 50000 && typed(p)) && (v == null || q.of(v) && !q.folds); }
   /**
-   * Whether the same question about the same state can have two answers while TLC makes its graph for temporal properties. Then TLC keeps that graph itself. Without a VIEW this can't be: the fingerprint lists all sets of a state before anybody asks a property about it. A VIEW only lists what it goes through, and `FoldSet` finds something else in a set before somebody has listed it and behind that:
+   * Whether the same question about the same state can have two answers while TLC makes its graph for temporal properties. Then TLC keeps that graph itself. `FoldSet` finds something else in a set before somebody has listed it and behind that. The fingerprint lists all sets of a state before anybody asks a property about it, but a VIEW only lists what it goes through:
    * - In the view: TLC asks the properties about all next states first, which can list their sets, and takes the fingerprints for its graph behind that. So its graph can know a state by another one than the search does, and the run ends with an error or finds other behaviors than there are. Ours would take the fingerprints first.
    * - In a property, a fairness condition, an action or a constraint: TLC asks the same part again for each way in which the properties can be wrong, and makes next states again. In between, `<<A>>_t` compares `t`, and that lists it. Ours asks once and keeps the answer.
+   *
+   * Nothing lists a constant before somebody compares it, and that can be in any state, with or without a VIEW: `D == [a : {2, 0}, b : {1}] \cup [a : {0}, b : {0, 1}]` has one member twice until then. If a state gets another node of the tableau after it was done, TLC asks for its next states and about these again, and finds the other answer. Without a tableau it asks each part once for a state, as ours does. Up to 1.60.0
+   * nobody looked at constants here, and with `~>` a violated property was missed, or one was reported that isn't.
    */
   static boolean tells(Tool t) {
-    if (t.getViewSpec() == null) return false; Pure q = new Pure(t); q.ends = q.prints = q.level = true; if (!q.of(t.getViewSpec())) return true;
-    for (Action[] l : new Action[][] {t.getTemporals(), t.getImpliedTemporals(), t.getActions()}) for (Action a : l) if (!q.of(a.pred) || !q.all(a.con)) return true;
-    for (ExprNode[] l : new ExprNode[][] {t.getModelConstraints(), t.getActionConstraints()}) for (ExprNode e : l) if (!q.of(e)) return true; return q.folds;
+    boolean view = t.getViewSpec() != null; Pure q = asks(t, false); if (view && !q.of(t.getViewSpec())) return true;
+    boolean pure = all(t, q); if (view) return !pure || q.folds;
+    return pure && q.tells && !all(t, asks(t, true)); // if somebody could notice how often something is asked, nothing is left out here anyway, see `Live.quiet`
+  }
+  private static Pure asks(Tool t, boolean still) { Pure q = new Pure(t); q.ends = q.prints = q.level = true; q.still = still; return q; }
+  /** All that TLC works out for its graph: the properties and the fairness, and the actions and constraints for the next states that it makes again. */
+  private static boolean all(Tool t, Pure q) {
+    for (Action[] l : new Action[][] {t.getTemporals(), t.getImpliedTemporals(), t.getActions()}) for (Action a : l) if (!q.of(a.pred) || !q.all(a.con)) return false;
+    for (ExprNode[] l : new ExprNode[][] {t.getModelConstraints(), t.getActionConstraints()}) for (ExprNode e : l) if (!q.of(e)) return false; return true;
   }
   /** Whether no permutation gives a model value another type: only then TLC can compare the image of a value with the same things as the value. */
   private static boolean typed(IMVPerm[] p) { for (IMVPerm q : p) for (ModelValue m : ModelValue.mvs) { Object x = q.get(m); if (x != null && ((ModelValue) x).type != m.type) return false; } return true; }

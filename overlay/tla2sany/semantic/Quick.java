@@ -42,7 +42,8 @@ final class Quick implements ASTConstants, LevelConstants {
   static boolean check(final ModuleNode m) {
     if (!ON || watched || at != null) return false;
     // Once more for the same module: that is another round for SANY's own check, and the definitions of a recursive section can get a higher level there.
-    if (m.quick != 0 || m.levelChecked > 0) { for (final OpDefNode d : m.opDefsInRecursiveSection) { d.quick = 0; d.def = null; } return false; }
+    // Its first round has to be SANY's own, too, and behind it: else the second one is the first, and says nothing about an argument that a RECURSIVE operator primes inside of itself.
+    if (m.quick != 0 || m.levelChecked > 0) { settle(); for (final OpDefNode d : m.opDefsInRecursiveSection) { d.quick = 0; d.def = null; } return false; }
     final Quick q = new Quick(); String why = null;
     try { q.module(m); if (q.odd) for (final OpDefNode d : q.made) d.contents = null; } catch (No e) { why = e.getMessage(); } catch (StackOverflowError e) { why = "too deep"; } catch (RuntimeException e) { if (CHECK) throw e; why = e.toString(); }
     if (why != null) { for (int i = 0; i < q.many; i++) q.seen[i].quick = 0; for (final OpDefNode d : q.made) { d.def = null; d.contents = null; } if (SAY) System.err.println("LEVELS " + m.getName() + ": " + why); return false; }

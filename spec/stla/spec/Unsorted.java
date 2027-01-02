@@ -154,7 +154,7 @@ final class Unsorted {
       case ASTConstants.NumeralKind: case ASTConstants.DecimalKind: case ASTConstants.StringKind: return true;
       case ASTConstants.LabelKind: return always(((LabelNode) e).getBody(), deep - 1);
       case ASTConstants.OpApplKind: {
-        OpApplNode a = (OpApplNode) e; SymbolNode n = a.getOperator(); if (a.getBdedQuantBounds() != null || a.getUnbdedQuantSymbols() != null) return false; for (ExprOrOpArgNode x : a.getArgs()) if (!always(x, deep - 1)) return false;
+        OpApplNode a = (OpApplNode) e; SymbolNode n = a.getOperator(); if (a.getBdedQuantBounds() != null && a.getBdedQuantBounds().length > 0 || a.getUnbdedQuantSymbols() != null && a.getUnbdedQuantSymbols().length > 0) return false; for (ExprOrOpArgNode x : a.getArgs()) if (!always(x, deep - 1)) return false;
         int op = BuiltInOPs.getOpCode(n.getName()); if (op != 0) return op < ToolGlobals.OPCODE_prime && op != ToolGlobals.OPCODE_enabled; Object v = tool.lookup(n, Context.Empty, false);
         return v instanceof Value ? !(v instanceof LazyValue) && (!(v instanceof OpValue) || QuietTool.pure(v)) : v instanceof OpDefNode && a.getArgs().length == 0 && always(((OpDefNode) v).getBody(), deep - 1);
       }
