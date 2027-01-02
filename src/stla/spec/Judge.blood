@@ -22,18 +22,24 @@ pub const Judge.null: Judge = Judge { r: 0 }
 /// For an object that was just made: nothing was collected since then.
 @inline(always) pub fn Judge.actions_new(this: Judge, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn Judge.actions_set(this: Judge, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
+@inline(always) pub fn Judge.hidden_(this: Judge, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Judge.hidden_set(this: Judge, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
 pub const Judge.MOST: i32 = 3000000
 
-@inline(always) pub fn Judge.init(this: Judge, e: Engine, vm: VM) fails { Ex } {
+// Whether TLC takes the fingerprint of something else than the whole state, so that a part of it can stay as it was written.
+pub fn Judge.init(this: Judge, e: Engine, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     this.engine_new(e, vm)
     this.quiet_new(e.nn(0xe57f610)?.comp_(vm).nn(0x8d65066)?.quiet_(vm), vm)
-    return ()
+    let sf = th.enter(2, 2, vm)?
+    this.hidden_set((Spec.getViewSpec(Spec { r: e.nn(0x42af24e)?.tool_(vm).r }.keep(sf, 0, vm).nn(0x5565c02)?, vm, mut th)?.r != 0) || Keys.symmetric(e.nn(0x42af24e)?.tool_(vm).keep(sf, 1, vm), Keys.on(vm, mut th)?, mut th)?, vm)
+    th.sp = sf; return ()
 }
 pub fn Judge.new(a0: Engine, vm: VM, mut th: Th) -> Judge needs { Os } fails { Ex } {
-    let this = Judge { r: alloc(C_Judge, 4, vm, mut th)? }
-    this.init(a0, vm)?
+    let sf = th.enter(1, 1, vm)?
+    let this = Judge { r: alloc(C_Judge, 5, vm, mut th)? }.keep(sf, 0, vm)
+    this.init(a0, vm, mut th)?
     published()
-    return this
+    return leave(this, sf, mut th)
 }
 
 // Steps that TLC's evaluator may take for the next states of one action.
@@ -69,10 +75,12 @@ pub fn Judge.compare(this: Judge, i: i32, s: TLCState, l: List_java, vm: VM, mut
             let e: QuietTool_Stop = QuietTool_Stop { r: xx1.r }
             th.sp = sf; return ()
         } else if RuntimeException.is(xx1.r, vm) || StackOverflowError.is(xx1.r, vm) {
-            let e: Throwable = xx1
-            if (made.at(0, 0xe9ba175, vm)? && (this.engine_(vm).nn(0x15efef9)?.keys_(vm).r != 0)) && !Keys.asks(this.engine_(vm).nn(0x15efef9)?.keys_(vm).nn(0xf9a43b0)?, vm) {
+            th.more(sf, 5, 6, vm)
+            let e: Throwable = xx1.keep(sf, 5, vm)
+            if (made.at(0, 0xe9ba175, vm)? && (if this.engine_(vm).nn(0x15efef9)?.keys_(vm).r != 0 { !Keys.asks(this.engine_(vm).nn(0x15efef9)?.keys_(vm).nn(0xf9a43b0)?, vm) } else { Spec.getViewSpec(Spec { r: this.engine_(vm).nn(0x423722b)?.tool_(vm).r }.nn(0x5f70d1c)?, vm, mut th)?.r != 0 })) {
                 th.sp = sf; return ()
             }
+            // the VIEW fails, and the code leaves that to TLC
             Judge.compare_x1(at, e, vm, mut th)?
             th.sp = sf; return ()
         } else { fail ee1 }
@@ -138,6 +146,8 @@ pub fn Judge.compare(this: Judge, i: i32, s: TLCState, l: List_java, vm: VM, mut
 
 /// Whether two values are written in the same way. What TLC keeps without a list has to be the very same object: the code can copy it, but knows nothing of it.
 /// That is so for a function, too, after its fingerprint has filled in the list of its values: IsFiniteSet and the texts of some errors still tell the difference.
+/// With a VIEW that leaves a function out, nobody has sorted what stands in its domain yet, {2, 0} in {2, 0} :> 7 or [b |-> 1, a |-> 2] in [b |-> 1, a |-> 2] :> 7, and the code has. So TLC's value is compared as it is when somebody has sorted it: that nobody sees the difference is the question of `Unsorted`, and not of this check.
+/// A set there is sorted by TLC itself before it says how many there are, goes through them or writes them. Only `\in`, `\cup`, `\cap` and `\` look at them as they stand, and get the same members, or an error: for that one TLC's evaluator makes all states on the way again (`Exact`).
 pub fn Judge.alike_Value_Value(this: Judge, a: Value, b: Value, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     let b: Value = b
     if a.r == b.r {
@@ -154,6 +164,12 @@ pub fn Judge.alike_Value_Value(this: Judge, a: Value, b: Value, vm: VM, mut th: 
     if Engine.listed(b, Engine.on(vm, mut th)?, mut th)? {
         th.more(sf, 2, 3, vm)
         return leave((Engine.listed(a, Engine.on(vm, mut th)?, mut th)? && Questions.written_Value_Value(a, b, Questions.on(vm, mut th)?, mut th)?) && ({ let t1: Str = Value.toString(a.nn(0x4e65524)?, vm, mut th)?.keep(sf, 2, vm); let t2: Object = Object { r: Value.toString(b.nn(0x5b4d2fb)?, vm, mut th)?.r }.keep(sf, 1, vm); Str.equals(t1.nn(0x5c2f8c3)?, t2, vm, mut th)? }), sf, mut th)
+    }
+    if this.hidden_(vm) {
+        let s: Value = Questions.sorted_Value(b, Questions.on(vm, mut th)?, mut th)?
+        if s.r != 0 {
+            return leave(Judge.alike_Value_Value(this, a, s.keep(sf, 1, vm), vm, mut th)?, sf, mut th)
+        }
     }
     if (Object.getClass(Object { r: a.r }.nn(0xaa11c39)?, vm, mut th)?.keep(sf, 1, vm).r != Object.getClass(Object { r: b.r }.nn(0xb6f9a10)?, vm, mut th)?.r) {
         return leave(false, sf, mut th)

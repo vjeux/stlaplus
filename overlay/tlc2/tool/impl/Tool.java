@@ -288,10 +288,10 @@ public abstract class Tool
   private boolean settled; boolean calm, swift, loud; /** Whether nothing in the specification can be noticed when it is worked out once more. */ private boolean hushed; /** Whether there is only one worker, and no operator of the user's, see `alone`. */ boolean only;
   /** sTLA+: an expression of a fairness condition, see `Once`. */
   final Value once(final Once o, final OpDefNode d, final OpApplNode e, final Context c, final Moment m) {
-    final Value k = o.value(m.s0); if (k != null && !Once.CHECK) return k; final int w = tlc2.output.MP.warned;
+    final Value k = o.value(m.s0); if (k != null && !Once.CHECK) return k; final int w = tlc2.output.MP.warned; final IValue[] x = Once.still(m.s0);
     final Value v = this.part(d.getBody(), this.scope(d, e, c, m), m);
     if (k != null && !Once.same(k, v, new java.util.IdentityHashMap<>(), new java.util.IdentityHashMap<>())) throw new IllegalStateException("another value was kept for " + d.getName() + ": " + k + " and not " + v); // for tests
-    o.keep(m.s0, v, w); return v;
+    o.keep(x, v, w); return v;
   }
   /**
    * sTLA+: how many expressions were worked out, if there is one worker, see `stla.spec.Few`; and how many there may be until all initial states are there. For each expression only `left` goes down, until somebody has to look: the number of all of them is `sum - left`.
@@ -299,8 +299,8 @@ public abstract class Tool
    */
   private long sum, most = Long.MAX_VALUE; private int left; private boolean counts = TLCGlobals.alone();
   public final long work() { return this.sum - this.left; }
-  /** sTLA+: for `Answers`: whether expressions are counted now; and counts so many for an answer that is there already, as if it had been worked out. False if somebody has to look at the number on the way. */
-  final boolean counted() { return this.counts; }
+  /** sTLA+: for `Answers`: whether expressions are counted now, and here: with `tells`, each thread has its own number, and this one stands still. And counts so many for an answer that is there already, as if it had been worked out. False if somebody has to look at the number on the way. */
+  final boolean counted() { return this.counts && this.most >= 0; }
   final boolean costs(final int n) { return !this.counts || n >= 0 && this.passed(n); }
   /** sTLA+: whether definitions may keep their last answers: somebody has looked at all of them. While the constants get their values, that only goes for one value to the next, see `Stirs.early`. For each single one, `SymbolNode.solid` says whether something in it can be noticed. */
   final boolean keeps() { return this.settled && this.swift && !this.guests && KEEPS; }
@@ -508,7 +508,7 @@ public abstract class Tool
         if (k >= 0 && k < q.elems.length && q.elems[k] != null) { if (mine != q.elems) { mine = q.elems.clone(); result = new TupleValue(mine); } final Value x = this.go(u.to[i], c.with(EXCEPT_AT, mine[k]), m); mine[k] = x; continue; }
       }
       final Value atVal = result.select(lhs);
-      if (atVal == null) MP.printWarning(EC.TLC_EXCEPT_APPLIED_TO_UNKNOWN_FIELD, new String[] {Small.front((OpApplNode) e.node).toString()});
+      if (atVal == null) MP.printWarning(EC.TLC_EXCEPT_APPLIED_TO_UNKNOWN_FIELD, new String[] {Small.part((OpApplNode) e.node, 0).toString()});
       else { result = (Value) result.takeExcept(new ValueExcept(lhs, this.go(u.to[i], c.with(EXCEPT_AT, atVal), m))); mine = null; }
     }
     return result;
@@ -553,7 +553,7 @@ public abstract class Tool
   }
   /** sTLA+: part `i` of a list, of P /\ Q, P \/ Q, P => Q or of ~P is neither TRUE nor FALSE. */
   @Apart private final void wrong(final Expr e, final int i, final Value v, final Context c) {
-    final int op = Calls.code(((OpApplNode) e.node).getOperator()); if (op == OPCODE_cl || op == OPCODE_dl) this.formula(((OpApplNode) e.node).args()[i], v, op == OPCODE_cl ? "conjunction" : "disjunction", c); // the text names the part as it was written, and not what stands for it
+    final int op = Calls.code(((OpApplNode) e.node).getOperator()); if (op == OPCODE_cl || op == OPCODE_dl) this.formula(Small.part((OpApplNode) e.node, i), v, op == OPCODE_cl ? "conjunction" : "disjunction", c); // the text names the part as it was written, and not what stands for it
     else if (op == OPCODE_lnot) this.not(e, v, c); else { final String s = op == OPCODE_land ? "/\\" : op == OPCODE_lor ? "\\/" : "=>"; if (i == 0) this.first(e, v, s, c); else this.second(e, v, s, c); }
   }
   /** sTLA+: P /\ Q, P \/ Q, P => Q and ~P if they are no chain: one of the two has to be worked out in any case. */
@@ -584,13 +584,13 @@ public abstract class Tool
   @Here private final boolean item(final Expr e, final int i, final Expr p, final Context c, final Moment m) {
     final int k = p.form; if (this.asks(k)) return this.test(p, k, c, m); final Value v = this.go(p, c, m); if (!(v instanceof BoolValue)) this.wrong(e, i, v, c); return ((BoolValue) v).val;
   }
-  @Apart private final void condition(final Expr p, final Value bval, final Context c, final int i) { Assert.fail("A non-boolean expression (" + bval.getKindString() + ") was used as a condition of a CASE. " + p, p.node, c); }
+  @Apart private final void condition(final SemanticNode p, final Value bval, final Context c, final int i) { Assert.fail("A non-boolean expression (" + bval.getKindString() + ") was used as a condition of a CASE. " + p, p, c); }
   /** sTLA+: CASE. `Loops` has a shorter way for some. */
   @Apart private final Value cases(final Expr e, final Context c, final Moment m) {
     if (e.sort != 0) return Loops.chosen(this, e, c, m); this.tick(); final Forms.Cases h = (Forms.Cases) e.known; final Expr[] l = h.when; Expr other = null;
     for (int i = 0; i < l.length; i++) {
       final Expr p = l[i]; if (p == null) { other = h.then[i]; continue; } final int r = this.tried(p, c); int is = r & 1;
-      if (r < 0 || !this.passed(r >> 1)) { final int k = p.form; if (this.asks(k)) is = this.rest(p, k, r, c, m) ? 1 : 0; else { final Value bval = this.go(p, c, m); if (!(bval instanceof BoolValue)) this.condition(Expr.of(((OpApplNode) ((OpApplNode) e.node).getArgs()[i]).getArgs()[0]), bval, c, i); is = ((BoolValue) bval).val ? 1 : 0; } }
+      if (r < 0 || !this.passed(r >> 1)) { final int k = p.form; if (this.asks(k)) is = this.rest(p, k, r, c, m) ? 1 : 0; else { final Value bval = this.go(p, c, m); if (!(bval instanceof BoolValue)) this.condition(Small.part((OpApplNode) ((OpApplNode) e.node).getArgs()[i], 0), bval, c, i); is = ((BoolValue) bval).val ? 1 : 0; } }
       if (is > 0) return this.go(h.then[i], c, m);
     }
     if (other == null) Assert.fail("Attempted to evaluate a CASE with no conditions true.\n" + e, e.node, c); return this.go(other, c, m);
@@ -2836,7 +2836,7 @@ public abstract class Tool
                 Value bval = this.part(pairArgs[0], c, coverage ? m.with(cm.get(pairNode)) : m);
                 if (!(bval instanceof BoolValue)) {
                   Assert.fail("A non-boolean expression (" + bval.getKindString() +
-                              ") was used as a condition of a CASE. " + pairArgs[0], pairArgs[0], c);
+                              ") was used as a condition of a CASE. " + Small.part(pairNode, 0), Small.part(pairNode, 0), c); // sTLA+: as it is written
                 }
                 if (((BoolValue)bval).val) {
                   return this.part(pairArgs[1], c, coverage ? m.with(cm.get(pairNode)) : m);
@@ -2864,7 +2864,7 @@ public abstract class Tool
               Value bval = this.part(args[i], c, m);
               if (!(bval instanceof BoolValue)) {
                 Assert.fail("A non-boolean expression (" + bval.getKindString() +
-                            ") was used as a formula in a conjunction.\n" + args[i], args[i], c);
+                            ") was used as a formula in a conjunction.\n" + Small.part(expr, i), Small.part(expr, i), c); // sTLA+: as it is written
               }
               if (!((BoolValue)bval).val) {
                 return BoolValue.ValFalse;
@@ -2879,7 +2879,7 @@ public abstract class Tool
               Value bval = this.part(args[i], c, m);
               if (!(bval instanceof BoolValue)) {
                 Assert.fail("A non-boolean expression (" + bval.getKindString() +
-                            ") was used as a formula in a disjunction.\n" + args[i], args[i], c);
+                            ") was used as a formula in a disjunction.\n" + Small.part(expr, i), Small.part(expr, i), c); // sTLA+: as it is written
               }
               if (((BoolValue)bval).val) {
                 return BoolValue.ValTrue;
@@ -2904,7 +2904,7 @@ public abstract class Tool
               Value atVal = result.select(lhs);
               if (atVal == null) {
                 // Do nothing but warn:
-                  MP.printWarning(EC.TLC_EXCEPT_APPLIED_TO_UNKNOWN_FIELD, new String[]{Small.front(expr).toString()}); // sTLA+: as it is written
+                  MP.printWarning(EC.TLC_EXCEPT_APPLIED_TO_UNKNOWN_FIELD, new String[]{Small.part(expr, 0).toString()}); // sTLA+: as it is written
               }
               else {
                 Context c1 = c.let(EXCEPT_AT, atVal); // sTLA+: the same

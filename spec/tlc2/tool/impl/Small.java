@@ -12,7 +12,7 @@ import tlc2.value.impl.*;
  * TLC puts an argument off until the body asks for it, works it out then, and keeps the value for all others who ask. In the copy it is worked out where the body asks for it: that is the same moment, in the same states and with the same names. Only a second one who asks would work it out again. So an argument that the body has
  * more than once has to be one for which that costs nothing: a name, a number, a string, a constant, or a field of one of these. Whether somebody asks twice can only be noticed if something in the specification prints, counts or draws, and then none of this is done (`Tool.loud`). Nor if there is a TLCEval and something that can be noticed (`Tool.bare`): TLCEval keeps the value of a constant expression only where there is no name at all, and in TLC the arguments are there.
  *
- * The body has no names of its own, neither of a quantifier nor of a LET, so an argument means the same there as at the call. All nodes of the copy have the place of the original, so an error has the same text. TLC's warning about a field that isn't there names the place of what stands in front of EXCEPT: that is the original's, too (`front`).
+ * The body has no names of its own, neither of a quantifier nor of a LET, so an argument means the same there as at the call. All nodes of the copy have the place of the original, so an error has the same text. In three texts TLC names the place of a part and not of the whole: of what stands in front of EXCEPT if a field isn't there, and of a condition of a CASE and a member of a list of /\\ or \\/ that is no truth value. That is the original's, too (`part`).
  */
 final class Small implements ToolGlobals {
   /** So many operators at most, without names, numbers and strings; and so many copies inside of each other. */
@@ -67,15 +67,15 @@ final class Small implements ToolGlobals {
     if (e == null || e instanceof NumeralNode || e instanceof StringNode) return 0; if (left <= 0 || !(e instanceof OpApplNode)) return 1; final OpApplNode a = (OpApplNode) e; if (a.getUnbdedQuantSymbols() != null || a.getBdedQuantSymbolLists() != null) return 1; for (final ExprOrOpArgNode x : a.getArgs()) if (hasAt(x, left / 2) != 0) return 1; return 0;
   }
 
-  /** What stands in front of EXCEPT in the original of a copy. */
-  private static final Map<SemanticNode, SemanticNode> fronts = new IdentityHashMap<>();
-  /** What stands in front of an EXCEPT, as it is written there: in a copy, that can be the argument of the call. */
-  static SemanticNode front(final OpApplNode e) { synchronized (SymbolNode.class) { final SemanticNode n = fronts.get(e); return n != null ? n : e.getArgs()[0]; } }
+  /** The parts of the original of a copy, where TLC has the place of a part in a text: what stands in front of EXCEPT, a condition of a CASE, and a member of a list of /\\ or \\/. */
+  private static final Map<SemanticNode, ExprOrOpArgNode[]> parts = new IdentityHashMap<>();
+  /** Such a part, as it is written there: in a copy, that can be the argument of the call. */
+  static SemanticNode part(final OpApplNode e, final int i) { synchronized (SymbolNode.class) { final ExprOrOpArgNode[] l = parts.get(e); return (l != null ? l : e.getArgs())[i]; } }
 
   /** For tests: how many copies there are, and of how many nodes. */
   static int made, nodes; static { if (Boolean.getBoolean("stla.small.count")) Runtime.getRuntime().addShutdownHook(new Thread(() -> System.out.println("SMALL " + made + " copies, " + nodes + " nodes"))); }
   private static SemanticNode copy(final SemanticNode e, final FormalParamNode[] p, final ExprOrOpArgNode[] l, final byte deep) {
     if (!(e instanceof OpApplNode)) return e; final OpApplNode a = (OpApplNode) e; final ExprOrOpArgNode[] x = a.getArgs(); if (x.length == 0) { for (int i = 0; i < p.length; i++) if (p[i] == a.getOperator()) return l[i]; return e; }
-    final ExprOrOpArgNode[] y = new ExprOrOpArgNode[x.length]; for (int i = 0; i < y.length; i++) y[i] = (ExprOrOpArgNode) copy(x[i], p, l, deep); final OpApplNode r = new OpApplNode(a, y); r.deep = deep; nodes++; if (Calls.code(a.getOperator()) == OPCODE_exc && y[0] != x[0]) fronts.put(r, front(a)); return r;
+    final ExprOrOpArgNode[] y = new ExprOrOpArgNode[x.length]; for (int i = 0; i < y.length; i++) y[i] = (ExprOrOpArgNode) copy(x[i], p, l, deep); final OpApplNode r = new OpApplNode(a, y); r.deep = deep; nodes++; final int k = Calls.code(a.getOperator()); if (k == OPCODE_exc || k == OPCODE_pair || k == OPCODE_cl || k == OPCODE_dl) for (int i = 0; i < y.length; i++) if (y[i] != x[i]) { synchronized (SymbolNode.class) { final ExprOrOpArgNode[] l0 = parts.get(a); parts.put(r, l0 != null ? l0 : x); } break; } return r;
   }
 }

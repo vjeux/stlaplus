@@ -79,7 +79,7 @@ public class SimpleCharStream
         {
           final String s = new String(b, 0, k, java.nio.charset.StandardCharsets.UTF_8);
           algorithm = all && !s.contains("algorithm") ? -1 : 1;
-          c = s.toCharArray();
+          c = stla.Memory.text(s); // nobody writes into it, see `text()`
           n = c.length;
         }
       }

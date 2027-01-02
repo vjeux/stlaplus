@@ -61,7 +61,7 @@ public class FcnLambdaValue extends Value implements FunctionValue, IFcnLambdaVa
     this.excepts = null;
     this.tool = tool;
     this.con = c;
-    this.state = s0.twin();  // copy() added 12 Mar 2010 by Yuan Yu. sTLA+: `twin`
+    this.state = s0 == null ? s0.copy() : s0.twin();  // copy() added 12 Mar 2010 by Yuan Yu. sTLA+: `twin`; without a state the message names TLC's own method
     if (s1 != null) {        // see SetPredValue constructor.
         this.pstate = s1.twin(); // sTLA+
     } else {

@@ -24,6 +24,7 @@ import java.util.Hashtable;
 import java.util.Iterator;
 import java.util.stream.Stream;
 
+import tla2sany.parser.Name;
 import tla2sany.parser.Operators;
 import tla2sany.parser.Plain;
 import tla2sany.parser.SyntaxTreeNode;
@@ -3052,10 +3053,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 	 * `opArgs`: the arguments with their parentheses, or null. `whole`: the name and its arguments.
 	 */
 	private OpApplNode plainName(final SyntaxTreeNode id, final SyntaxTreeNode opArgs, final SyntaxTreeNode whole, final ModuleNode cm) throws AbortException {
-		final SyntaxTreeNode[] h = id.getHeirs(); final SyntaxTreeNode name = h[1]; if (name.getKind() != IDENTIFIER || h[0].getHeirs().length != 0) return null;
+		// `name`: for the place in messages. That of a `Name` is the same as that of its token.
+		final SyntaxTreeNode name; final UniqueString us;
+		if (id instanceof Name) { name = id; us = ((Name) id).name; } else { final SyntaxTreeNode[] h = id.getHeirs(); name = h[1]; if (name.getKind() != IDENTIFIER || h[0].getHeirs().length != 0) return null; us = name.getUS(); }
 		if (!signed) { signed = true; signs(); }
 		// Synonyms are signs, or begin with a backslash. So an identifier has none.
-		final SymbolNode s = symbolTable.resolveSymbol(name.getUS()); if (s == null) return null;
+		final SymbolNode s = symbolTable.resolveSymbol(us); if (s == null) return null;
 		switch (s.getKind()) {
 			case ConstantDeclKind: case VariableDeclKind: case FormalParamKind: case BuiltInKind: case UserDefinedOpKind:
 			case NewConstantKind: case NewVariableKind: case NewStateKind: case NewActionKind: case NewTemporalKind: break;
@@ -3068,7 +3071,7 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 
 	/** sTLA+: the symbol of an operator between, in front of or behind its operands. The parser never puts a prefix in front of one: I!+ is only possible as I!+(a, b). Null if there is no such symbol: then `generateGenID` says that. */
 	private SymbolNode plainOperator(final TreeNode id, final boolean unaryNegKludge) {
-		final UniqueString us = id.heirs()[1].getUS(); return symbolTable.resolveSymbol(Operators.resolveSynonym(unaryNegKludge && us.toString().equals("-") ? MINUS.get() : us));
+		final UniqueString us = id instanceof Name ? ((Name) id).name : id.heirs()[1].getUS(); return symbolTable.resolveSymbol(Operators.resolveSynonym(unaryNegKludge && us.toString().equals("-") ? MINUS.get() : us));
 	}
 
 	/** sTLA+: one node for a piece of plain data, see `Plain`. Null if a record in it has a field twice: then its parts come one by one, and the one that is wrong gets its message. */
@@ -3085,10 +3088,12 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			 ***********************************************************************/
 			throws AbortException {
 		if (treeNode instanceof Plain) { final OpApplNode piece = plain((Plain) treeNode, cm); if (piece != null) return piece; } // sTLA+
+		if (treeNode instanceof Name) { // sTLA+
+			final Name n = (Name) treeNode; if (n.isKind(N_Number)) return new NumeralNode(n.name.toString(), treeNode, errors);
+			final OpApplNode a = plainName(n, null, n, cm); if (a != null) { functions.recursionCheck(a.getOperator().getName()); return a; } // not for `@`, which nobody can declare
+		}
 		TreeNode[] children = treeNode.heirs();
-		TreeNode[] ss = null; // grandchildren
 		SymbolNode opn = null;
-		TreeNode op = null;
 		GenID genID;
 		ExprOrOpArgNode[] sns; // a ExprNode list used for arguments
 
@@ -3129,11 +3134,6 @@ public class Generator implements ASTConstants, SyntaxTreeConstants, LevelConsta
 			return new OpApplNode(opn, sns, treeNode, cm, errors);
 
 		case N_PrefixExpr:
-			// 1 get gen operator node
-			ss = children[0].heirs();
-
-			// 2 get rightmost part of the possibly compound Op itself;
-			op = ss[1];
 			opn = plainOperator(children[0], true); genID = null; // sTLA+
 			if (opn == null) {
 			genID = generateGenID(children[0], cm, true);

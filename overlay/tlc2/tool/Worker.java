@@ -595,7 +595,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	// sTLA+: an error on the states that TLC would have, see `stla.spec.Exact`. As in TLC, whoever fails first reports it, and the others go on until then. With `-continue`, something that is violated has often been reported before, and the error that ends the run comes after it.
 	private stla.spec.Exact again(final TLCState curState, final TLCState succState, final Throwable e, final int what) throws IOException {
 		if (this.tlc.errState != null && !TLCGlobals.continuation) { return null; }
-		return stla.spec.Run.exact(this.compiled, this.tool, !stla.spec.Run.silent(this.allStateWriter), this.tlc.trace, this.squeue, (w, place) -> ((Worker) this.tlc.workers[w]).step(place), curState, succState, e, what, this.multiplier);
+		return stla.spec.Run.exact(this.compiled, this.tool, this.tlc.liveCheck, !stla.spec.Run.silent(this.allStateWriter), this.tlc.trace, this.squeue, (w, place) -> ((Worker) this.tlc.workers[w]).step(place), curState, succState, e, what, this.multiplier);
 	}
 	/** Reports an error of the next states or of a constraint. False if it has to stay as it is. */
 	private boolean exact(final TLCState curState, final TLCState succState, final Throwable e) throws Throwable {
@@ -860,6 +860,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		this.others(null, curState); // sTLA+
 		synchronized (this.tlc) {
 			this.goes(); // sTLA+
+			if (this.tool.hasAlias() && this.tool.getViewSpec() != null) { final stla.spec.Exact x = this.again(curState, succState, null, stla.spec.Exact.SHOWN); if (x != null && (succState == null || x.next != null)) { curState = x.state; if (succState != null) { x.next.uid = succState.uid; x.next.workerId = succState.workerId; succState = x.next; } } } // sTLA+: an ALIAS with a prime shows the last states as they are, see `stla.spec.Exact`
 			final boolean isConsole = !this.tlc.done;
 			final boolean doNextSetErr = this.tlc.doNextSetErr(curState, succState, keep, ec, param);
 

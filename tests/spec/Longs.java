@@ -5,7 +5,7 @@ import java.util.*;
 /**
  * Long OUT FROM N: random specifications with long loops over numbers, in which from one state to the next only a few places of a list change, for `Parts` (`spec/WHY.md`). The list is flat or in pages, alone or in a record, and sometimes it grows; the loops begin and end anywhere, and read other things, too. All that they give comes out in the variable `out`.
  */
-public class Long {
+public class Longs {
   static Random r;
   static String pick(String... l) { return l[r.nextInt(l.length)]; }
   /** Something about an element `o`: it only reads that. */

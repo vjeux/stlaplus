@@ -25,8 +25,12 @@ public final class Engine {
   /** Whether all parts of a value are listed and sorted. */
   /** For `Once`: whether an expression that TLC has evaluated already gives the same again in the same state, and nobody notices it. */
   public static boolean still(Tool t, tla2sany.semantic.SemanticNode e) { Pure p = new Pure(t); p.again = p.still = true; return p.of(e); }
+  /** The same, and it only depends on the state: no prime, nothing temporal and no ENABLED in all that it comes to. */
+  public static boolean state(Tool t, tla2sany.semantic.SemanticNode e) { Pure p = new Pure(t); p.again = p.still = p.state = true; return p.of(e); }
   /** The same while TLC still works out the definitions: one that has no value yet is worked out anew at each use, and then `ToString` shows it as it was written, not sorted. */
   public static boolean early(Tool t, tla2sany.semantic.SemanticNode e) { Pure p = new Pure(t); p.still = true; return p.of(e); }
+  /** Whether something in it can find something else once somebody has listed or sorted a constant. Not known counts as yes. */
+  public static boolean tells(Tool t, tla2sany.semantic.SemanticNode e) { Pure p = new Pure(t); p.again = true; return !p.of(e) || p.tells; }
   public static boolean listed(Value v) { return Compiler.plain(v); }
   /** Whether TLC goes through a set in the same order before and after it has listed it. */
   public static boolean steady(Value v) { return Questions.steady(v); }

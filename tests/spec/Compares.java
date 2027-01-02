@@ -70,7 +70,7 @@ public class Compares {
   private static void fails(Throwable e) { if (e instanceof FingerprintException) out.append("FAILS ").append(((FingerprintException) e).getRootCause()).append(" AT ").append(((FingerprintException) e).getTrace().replace('\n', '|')); else out.append("FAILS ").append(e); }
   /** What somebody could look for: mostly the very object that is in there. */
   static Value from(Value c) {
-    Value[] l = c instanceof SetEnumValue ? ((SetEnumValue) c).elems.toArray() : c instanceof FcnRcdValue && ((FcnRcdValue) c).domain != null ? ((FcnRcdValue) c).domain : c instanceof TupleValue ? ((TupleValue) c).elems : null; int k = n(10); if (l == null || l.length == 0 || k == 9) return simple(); Value v = l[n(l.length)]; return k < 6 ? v : k < 8 ? twin(v) : had.get(n(had.size()));
+    Value[] l = c instanceof SetEnumValue ? ((SetEnumValue) c).elems.toArray() : c instanceof FcnRcdValue && ((FcnRcdValue) c).domain != null ? ((FcnRcdValue) c).domain : c instanceof TupleValue ? ((TupleValue) c).elems : null; int k = n(10); if (l == null || l.length == 0 || k == 9) return simple(); Value v = l[n(l.length)]; return k < 6 ? v : k < 8 || had.isEmpty() ? twin(v) : had.get(n(had.size()));
   }
   static String of(long seed) {
     r = new Random(seed); out = new StringBuilder(); had = new ArrayList<>(); List<Value> all = new ArrayList<>(); for (int i = 0; i < 4; i++) all.add(whole()); int first = all.size(), most = n(first); out.append(say(all));

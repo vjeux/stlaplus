@@ -125,7 +125,13 @@ public class SyntaxTreeNode implements TreeNode, SyntaxTreeConstants,
     * This just seemed to be a constant, so it was changed to a static     *
     * final field by LL on 21 Aug 2007.                                    *
     ***********************************************************************/
-  private String []               preComment  = ns;
+  /** sTLA+: what nearly no node has: comments in front of it, a level of proof, and for the root the level that it was given. Null if there is none of them. TLC has a field for each. */
+  private Rare rare;
+  private static final class Rare { String[] comments = ns; int proofLevel = -1, level = -1; }
+  private Rare rare() { Rare r = rare; if (r == null) rare = r = new Rare(); return r; }
+  private String[] comments() { final Rare r = rare; return r == null ? ns : r.comments; }
+  private int level() { final Rare r = rare; return r == null ? -1 : r.level; }
+  private void comments(final String[] l) { if (l != ns) rare().comments = l; }
     /***********************************************************************
     * This is an array of length 0 unless this is a token node, in which   *
     * case it is the sequence of comments that immediately precede the     *
@@ -152,7 +158,7 @@ public class SyntaxTreeNode implements TreeNode, SyntaxTreeConstants,
   /**
    * The proof level of this {@link SyntaxTreeNode} instance, if applicable.
    */
-  private int proofLevel = -1;
+  // sTLA+: in `rare`
 
   /**
    * Sets the proof level of the current {@link SyntaxTreeNode} instance.
@@ -160,15 +166,13 @@ public class SyntaxTreeNode implements TreeNode, SyntaxTreeConstants,
    * @param proofLevel The proof level to set.
    */
   void setProofLevel(int proofLevel) {
-    this.proofLevel = proofLevel;
+    rare().proofLevel = proofLevel;
   }
 
   @Override
   public int getProofLevel() {
-    return this.proofLevel;
+    return rare == null ? -1 : rare.proofLevel;
   }
-
-	private int level = -1;
 
 	// sTLA+: TLC goes through the whole tree after the parser, once for the levels and once for the parents. Only its debugger and a listing of the tree ask for them, so each node only knows
 	// who was made around it last, and the root has the level that it was given. A tree without that has no levels and no parents, as in TLC.
@@ -179,20 +183,20 @@ public class SyntaxTreeNode implements TreeNode, SyntaxTreeConstants,
 		int n = 0;
 		SyntaxTreeNode root = this;
 		while (root.parent != null) { root = root.parent; n++; }
-		return root.level < 0 ? -1 : root.level + n;
+		return root.level() < 0 ? -1 : root.level() + n;
 	}
 
 	/** Only for the root. */
 	@Override
 	public void setLevel(final int lvl) {
-		this.level = lvl;
+		rare().level = lvl;
 	}
 
 	@Override
 	public TreeNode getParent() {
 		SyntaxTreeNode root = this;
 		while (root.parent != null) root = root.parent;
-		return root.level < 0 ? null : parent;
+		return root.level() < 0 ? null : parent;
 	}
 
 	/** Nothing to do: it is only called where `setLevel` is. */
@@ -210,14 +214,23 @@ public class SyntaxTreeNode implements TreeNode, SyntaxTreeConstants,
     zero = nullArray; one = nullArray;
   }
 
-  /** sTLA+: in place of the heirs of a node that only makes them when somebody asks, see `Plain`. */
+  /** sTLA+: in place of the heirs of a node that only makes them when somebody asks, see `Plain` and `Name`. */
   private static final SyntaxTreeNode[] LATER = new SyntaxTreeNode[0];
   SyntaxTreeNode(final UniqueString fn, final int kind, final Plain.Piece p) {
     this.kind = kind; image = SyntaxNodeImage[ kind ]; zero = LATER; fileName = fn; beginLine = p.beginLine; beginColumn = p.beginColumn; endLine = p.endLine; endColumn = p.endColumn;
   }
+  SyntaxTreeNode(final UniqueString fn, final int kind, final UniqueString name, final Token t) {
+    this.kind = kind; image = SyntaxNodeImage[ kind ]; zero = LATER; fileName = fn; beginLine = t.beginLine; beginColumn = t.beginColumn; endLine = t.endLine; endColumn = t.endColumn; instance = name == SyntaxNodeImage[N_NonLocalInstance];
+  }
+  /** sTLA+: one for a token without comments, at the place of `at`. */
+  SyntaxTreeNode(final int kind, final UniqueString image, final SyntaxTreeNode at) {
+    this.kind = kind; this.image = image; zero = one = nullArray; fileName = at.fileName; beginLine = at.beginLine; beginColumn = at.beginColumn; endLine = at.endLine; endColumn = at.endColumn;
+  }
+  /** sTLA+: whether the heirs are only made when somebody asks. All of them stand in one line, and the first one begins where this node does. */
+  final boolean later() { return zero == LATER; }
   SyntaxTreeNode[] heirsNow() { throw new IllegalStateException(); }
   final void mine(final SyntaxTreeNode[] l) { for (SyntaxTreeNode n : l) n.parent = this; }
-  final void comes(final String[] comments) { preComment = comments; }
+  final void comes(final String[] comments) { comments(comments); }
 
   public SyntaxTreeNode( UniqueString fn ) {
     kind = 0; 
@@ -238,7 +251,7 @@ public class SyntaxTreeNode implements TreeNode, SyntaxTreeConstants,
     endLine = t.endLine;
     endColumn = t.endColumn;
     fileName = fn;
-    preComment = comments( t );
+    if (t.specialToken != null) comments(comments( t ));
   }
 
 
@@ -256,7 +269,7 @@ public class SyntaxTreeNode implements TreeNode, SyntaxTreeConstants,
     endLine = t.endLine;
     endColumn = t.endColumn;
     fileName = fn;
-    preComment = comments( t );
+    if (t.specialToken != null) comments(comments( t ));
   }
 
 
@@ -343,7 +356,7 @@ public class SyntaxTreeNode implements TreeNode, SyntaxTreeConstants,
   public final boolean   isKind( int k )   { return kind == k; }
 
 
-  public final String [] getPreComments()  { return preComment; }
+  public final String [] getPreComments()  { return comments(); }
 
    /***********************************************************************
    * For a token node, returns its pre-comments.  Otherwise, it returns   *
@@ -351,7 +364,7 @@ public class SyntaxTreeNode implements TreeNode, SyntaxTreeConstants,
    * this node.                                                           *
    ***********************************************************************/
   public final String [] getAttachedComments() {
-    if (this.kind < SyntaxTreeConstants.NULL_ID) { return preComment; } ;
+    if (this.kind < SyntaxTreeConstants.NULL_ID) { return comments(); } ;
     if (this.heirs().length == 0) {
         String[] res = new String[0] ;
      /** 
@@ -591,7 +604,7 @@ public class SyntaxTreeNode implements TreeNode, SyntaxTreeConstants,
          + ")" : image.toString()) 
          + "\t" + (!operator.equals("") ? operator + "\t" : "")
          + "  #heirs: " + heirs.length + "\t"
-         + "  kind:   " + kind + PreCommentToString(preComment) + "\n"      
+         + "  kind:   " + kind + PreCommentToString(comments()) + "\n"      
                   // Printing of preComment added by LL on 2 Jul 2009
     );
 

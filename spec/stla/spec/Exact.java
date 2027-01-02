@@ -28,22 +28,23 @@ public final class Exact {
   public interface Records { /** A negative place: only the place of the last record of this worker, -1 if it has none. */ long[] at(int worker, long place) throws IOException; }
 
   /** What has failed: the next states, a constraint or an implied action; an invariant; something in a temporal property. */
-  public static final int STEP = 0, INVARIANT = 1, TEMPORAL = 2;
+  public static final int STEP = 0, INVARIANT = 1, TEMPORAL = 2, /** Nothing has failed, but an ALIAS shows the last states. */ SHOWN = 3;
   private static final class Found extends RuntimeException { Found() { super("found", null, false, false); } }
   /** Null if the error has to stay as it is. `dump`: TLC writes each new state to a file, right after its fingerprint. That lists all sets and functions in it, and sorts them, so the states that are made again are written, too. */
-  static Exact of(Tool tool, Records file, NavigableMap<Long, Long> disk, boolean dump, TLCState state, TLCState next, Throwable e, int what, int places) {
-    boolean invariants = what == INVARIANT;
-    if (!(e instanceof RuntimeException) || e instanceof INextStateFunctor.InvariantViolatedException || !pure(tool) || what == TEMPORAL && !temporal(tool)) return null; int hush = Hush.mute();
+  static Exact of(Tool tool, tlc2.tool.liveness.ILiveCheck live, Records file, NavigableMap<Long, Long> disk, boolean dump, TLCState state, TLCState next, Throwable e, int what, int places) {
+    boolean invariants = what == INVARIANT || what == SHOWN; if (tool.getTemporals().length + tool.getImpliedTemporals().length == 0 || !temporal(tool)) live = null;
+    if (what != SHOWN && !(e instanceof RuntimeException) || e instanceof INextStateFunctor.InvariantViolatedException || !pure(tool) || what == TEMPORAL && !temporal(tool)) return null; int hush = Hush.mute();
     try {
       List<long[]> way = new ArrayList<>(); long at = state.uid; int by = state.workerId; boolean view = tool.getViewSpec() != null; Set<Long> news = Set.of(); Thread h = Thread.currentThread(); if (view && h instanceof tlc2.util.IdThread) { int me = ((tlc2.util.IdThread) h).myGetId(); news = news(file, state, me, file.at(me, -1)[0]); }
       while (true) { long[] r = file.at(by, at); way.add(new long[] {r[2], at, by}); if (r[0] == 1) break; at = r[0]; by = (int) r[1]; }
       TLCState s = null; for (int i = way.size() - 1; i >= 0; i--) {
-        long[] w = way.get(i); TLCState t; if (view) t = s == null ? begin(tool, w[0]) : next(tool, s, w[0], news(file, s, (int) w[2], w[1])); else if (s == null) t = first(tool, w[0]); else { TLCStateInfo x = tool.getState(w[0], s); t = x == null ? null : x.state; } if (t == null) return null; // TLC looks for it in the same way for its trace, and then says itself that it isn't there: a constant that it has listed meanwhile can have other members, or equal ones that are written in another way.
+        long[] w = way.get(i); TLCState t; if (view) t = s == null ? begin(tool, w[0], live) : next(tool, s, w[0], news(file, s, (int) w[2], w[1]), live); else if (s == null) t = first(tool, w[0]); else { TLCStateInfo x = tool.getState(w[0], s); t = x == null ? null : x.state; } if (t == null) return null; // TLC looks for it in the same way for its trace, and then says itself that it isn't there: a constant that it has listed meanwhile can have other members, or equal ones that are written in another way.
         if (dump) t.toString(); t.uid = w[1]; t.workerId = (short) w[2]; if (disk != null) { Map.Entry<Long, Long> p = disk.floorEntry(w[1]); if (p != null && p.getValue() >= w[1]) t = read(t); } s = t;
       }
       // Up to symmetry or with a view, the trace that TLC prints can lead to another state with this fingerprint. Then TLC's own state is not known here.
       if (Keys.symmetric(tool) || tool.getViewSpec() != null) { TLCState x = copy(s), y = copy(state); if (x == null || y == null || !read(x).equals(read(y))) return null; }
       Run.count("an error on the states that TLC has"); if (what == TEMPORAL) return all(tool, s, places, news);
+      if (what == SHOWN) return next == null ? new Exact(s, null, null, null) : again(tool, s, next.fingerPrint(tool), true, false, news);
       boolean show = dump && next != null && next.uid != TLCState.INIT_UID; long print = show || invariants && inside(tool, state, next) ? next.fingerPrint() : 0; Throwable here = next == null ? again(tool, state, print, false, false, news).error : once(tool, state, next, invariants, news); Exact there = again(tool, s, print, invariants, show, news);
       if (here != null && there.error == null) return none("TLC does not fail");
       return new Exact(s, there.next != null ? there.next : next, differs(here, there.error) ? there.error : e, null);
@@ -71,17 +72,17 @@ public final class Exact {
   /**
    * With a VIEW: the next state of `s` with this fingerprint, after TLC has looked at all next states of `s`. It can have a set in common with the others, and whoever lists that in one of them does it for all. TLC's own way for a trace only asks for the fingerprint.
    */
-  private static TLCState next(Tool tool, TLCState s, long print, Set<Long> news) {
-    TLCState[] r = {null}; Set<Long> left = new HashSet<>(news); tlc2.util.IdThread.setCurrentState(s);
+  private static TLCState next(Tool tool, TLCState s, long print, Set<Long> news, tlc2.tool.liveness.ILiveCheck live) {
+    tlc2.util.SetOfStates all = live == null ? null : new tlc2.util.SetOfStates(16); TLCState[] r = {null}; Set<Long> left = new HashSet<>(news); tlc2.util.IdThread.setCurrentState(s);
     tool.getNextStates(new INextStateFunctor() { @Override public Object addElement(TLCState x, Action a, TLCState t) {
-      if (!tool.isGoodState(t)) return this; boolean in = tool.isInModel(t.setPredecessor(x).setAction(a)) && tool.isInActions(x, t); long f = in ? t.fingerPrint(tool) : 0; if (in && f == print && r[0] == null) r[0] = t;
+      if (!tool.isGoodState(t)) return this; boolean in = tool.isInModel(t.setPredecessor(x).setAction(a)) && tool.isInActions(x, t); long f = in ? t.fingerPrint(tool) : 0; if (in && f == print && r[0] == null) r[0] = t; if (in && all != null) all.put(f, t, tool);
       if (!in || left.remove(f)) holds(tool, t); for (Action i : tool.getImpliedActions()) if (!tool.isValid(i, x, t)) break; return this;
-    } }, s); return r[0];
+    } }, s); if (all != null) { all.put(s.fingerPrint(tool), s, tool); Live.asks(live, tool.noDebug(), s, all); } return r[0]; // TLC asks the temporal formulas once all next states are there, also about the step from the state to itself
   }
   /** The same for an initial state. There TLC looks at all invariants with `-continue`, also behind one that doesn't hold. */
-  private static TLCState begin(Tool tool, long print) {
+  private static TLCState begin(Tool tool, long print, tlc2.tool.liveness.ILiveCheck live) {
     TLCState[] r = {null}; tlc2.util.SetOfLong seen = new tlc2.util.SetOfLong(1024);
-    tool.getInitStates(t -> { if (t == null) return null; boolean in = tool.isInModel(t); long f = in ? t.fingerPrint() : 0; if (in && f == print && r[0] == null) r[0] = t; if (in && seen.put(f)) return null; for (Action i : tool.getInvariants()) if (!tool.isValid(i, t) && !tlc2.TLCGlobals.continuation) return null; for (Action i : tool.getImpliedInits()) if (!tool.isValid(i, t)) break; return null; }); return r[0];
+    tool.getInitStates(t -> { if (t == null) return null; boolean in = tool.isInModel(t); long f = in ? t.fingerPrint() : 0; if (in && f == print && r[0] == null) r[0] = t; if (in && seen.put(f)) return null; for (Action i : tool.getInvariants()) if (!tool.isValid(i, t) && !tlc2.TLCGlobals.continuation) return null; for (Action i : tool.getImpliedInits()) if (!tool.isValid(i, t)) break; if (in && live != null) Live.asks(live, tool.noDebug(), t, null); return null; }); return r[0];
   }
   /**
    * The invariants, one after the other, up to the first one that doesn't hold; with `-continue` TLC goes on behind it. TLC takes no fingerprint of a state outside of the constraints, but looks at its invariants each time, and these can list a set in it: the next states behind it can have the same object, and `q' \in s'` goes through
@@ -117,7 +118,7 @@ public final class Exact {
         if ((!in || left.remove(f) || invariants && f == print) && !holds(tool, t)) throw new Found();
         for (Action i : tool.getImpliedActions()) if (!tool.isValid(i, x, t)) { if (tlc2.TLCGlobals.continuation) break; throw new Found(); } at[0] = null; return this;
       } }, s);
-    } catch (Found e) { } catch (RuntimeException e) { return new Exact(s, at[0], e, null); }
+    } catch (Found e) { return new Exact(s, at[0], null, null); } catch (RuntimeException e) { return new Exact(s, at[0], e, null); }
     return new Exact(s, null, null, null);
   }
 
@@ -133,6 +134,10 @@ public final class Exact {
   }
   /** The same state with objects of its own: to write one lists its functions and sets, and with a view TLC may not have done that. Null if that is not possible. */
   private static TLCState copy(TLCState s) { TLCState r = TLCState.Empty.createEmpty(); for (tla2sany.semantic.OpDeclNode v : s.getVars()) { tlc2.value.impl.Value x = tlc2.value.impl.Filled.copy((tlc2.value.impl.Value) s.lookup(v.getName())); if (x == null) return null; r.bind(v.getName(), x); } r.workerId = s.workerId; r.uid = s.uid; return r; }
+  /** Whether something in a state isn't listed and sorted yet, so that somebody who asks it can change how it is printed. */
+  static boolean loose(TLCState s) { for (tla2sany.semantic.OpDeclNode v : s.getVars()) if (!Compiler.plain((tlc2.value.impl.Value) s.lookup(v.getName()))) return true; return false; }
+  /** A copy of such a state; the state itself if everything is sorted, or if there is something in it that can't be copied. */
+  static TLCState apart(TLCState s) { TLCState c = loose(s) ? copy(s) : null; return c == null ? s : c; }
   /** What comes back when TLC writes a state to its disk and reads it again: all sets and functions in it have lists then. */
   private static TLCState read(TLCState s) throws IOException {
     ByteArrayOutputStream b = new ByteArrayOutputStream(); ValueOutputStream o = new ValueOutputStream(b, false); s.write(o); o.close();

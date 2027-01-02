@@ -45,6 +45,8 @@ public class Words {
       if (c == '[') open.push(new HashSet<>()); if (c == ']') open.pop(); if (c == '|') { w.fields.add(last); if (!open.peek().add(last)) w.twice = true; } last = s; p = e;
     } return w;
   }
+  /** How many nodes SANY makes of a piece: one for each value, and for each pair in a record one and another one for its name. */
+  static int nodes(final List<String> tokens) { int n = 0; for (final String s : tokens) { final char c = s.charAt(0); if (c == '<' || c == '{' || c == '[' || c == '"' || letter(c)) n++; else if (c == '|') n++; } return n; }
   static int wrong; static void wrong(final String s) { if (wrong++ < 8) System.out.println(s.length() > 600 ? s.substring(0, 600) : s); }
 
   /** A checkpoint brings in its strings. If there are others already, one text can have two of them, and then nobody may count on it that it has one: the parser makes no pieces. If the table is empty, as at the beginning of TLC, it does. */
@@ -64,7 +66,7 @@ public class Words {
       for (int i = 0; i < m; i++) { at[i] = b.length(); String v = value(0); if (n(4) == 0) { final int k = n(v.length() + 1); v = v.substring(0, k) + one("\n", "\t", "x", "\\", "_", "", "[", "1.5") + v.substring(k); } b.append(v).append(one(" ", "\n", "_", "", " /\\ ", ")")); }
       final String t = b.toString(); final char[] text = t.toCharArray(); final Plain.Scan s = new Plain.Scan(); final List<Plain> l = new ArrayList<>(); final List<Want> w = new ArrayList<>(); final List<String> order = new ArrayList<>();
       for (int i = 0; i < m; i++) {
-        final char c = t.charAt(at[i]); if (c != '[' && c != '{' && c != '<') continue; final Plain.Piece p = s.at(text, t.length(), at[i]); if (p == null) { none++; continue; }
+        final char c = t.charAt(at[i]); if (c != '[' && c != '{' && c != '<') continue; final Plain.Piece p = s.at(text, t.length(), at[i]); if (p == null) { none++; continue; } if (p.to < t.length() && t.charAt(p.to) == '_') wrong("a piece in front of _: " + t.substring(p.from, p.to));
         final int before = util.UniqueString.internTbl.names(); l.add(new Plain(module, p)); final Want x = want(t, p.from, p.to); w.add(x); pieces++; words += x.words.size(); if (p.fresh) fresh++;
         // Each token has its string now, and the new ones have the next numbers, in the order of the text.
         int top = before; for (final String z : x.tokens) { final UniqueString u = UniqueString.internTbl.find(z); if (u == null) { wrong("no string for " + z + " in " + t.substring(p.from, p.to)); break; } if (u.getTok() > top) { if (u.getTok() > top + 1) { wrong("out of turn: " + z + " in " + t.substring(p.from, p.to)); break; } top = u.getTok(); } }
@@ -73,6 +75,7 @@ public class Words {
       int end = 0; final Map<String, Plain.Word> once = new HashMap<>();
       for (int i = 0; i < l.size(); i++) {
         final Plain p = l.get(i); final Want x = w.get(i); final String z = t.substring(p.from, p.to); final List<String> got = new ArrayList<>(); final Set<UniqueString> f = new LinkedHashSet<>();
+        if (p.nodes != nodes(x.tokens)) wrong(p.nodes + " nodes, not " + nodes(x.tokens) + " in " + z);
         if (p.first != end) wrong("something stands in front of the words of " + z); for (end = p.first; p.words.at(end) != null; end++) { } end++;
         for (int k = p.first; p.words.at(k) != null; k++) { final Plain.Word y = p.words.at(k); final String g = t.substring(y.at, y.at + y.size); final Plain.Word had = once.put(g, y); if (had != null && had != y) wrong(g + " is there twice"); if (y.kind == Plain.Word.NUMBER) continue; got.add(g); if (y.name() != UniqueString.uniqueStringOf(g)) wrong("another string for " + g); if (y.kind == Plain.Word.STRING && p.inside(y) != UniqueString.uniqueStringOf(g.substring(1, g.length() - 1))) wrong("another string in " + g); }
         if (!got.equals(x.words)) wrong("words " + got + ", not " + x.words + " in " + z); final boolean ok = p.strings(f); if (ok == x.twice) wrong("a field twice: " + x.twice + " in " + z); if (x.twice) { twice++; continue; }

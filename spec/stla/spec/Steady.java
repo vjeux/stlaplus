@@ -18,6 +18,8 @@ import tlc2.value.impl.*;
  * - The value is listed and sorted, with all that is in it, as TLC has worked it out, before anybody has sorted it. A set that TLC keeps as it was written gets a list when somebody compares it, and shows that later; so does the order of the fields in a record.
  * - All definitions in it that have a value of their own have one that is listed and sorted. Else TLC lists it while it works out the expression, and whoever goes through that value afterwards gets the members in order: `Op == IF U = {0, 1, 2, 3} THEN 1 ELSE 2` with
  *   `U == UNION {{3, 0}, 1..2}`. TLC works out these constants before the definitions, so this is only known at the end, and `SpecProcessor` asks once more then.
+ * - If something in it can tell whether somebody has sorted a constant (`QuietTool.tells`), as `FoldBag` does, it is worked out once more at the end, and that value is kept: the first time, the definitions had no values yet, and TLC made them anew each time, as they are written. From the moment on when they have one, it is sorted. Up to 1.59.0 the first value was kept: with
+ *   `B == (5 :> 1) @@ (3 :> 1)` and `First <- Folded`, a fold over B that keeps the first one, each use in TLC said 3 and here it was 5, or the other way round.
  * - No function is made in it. Where the function of f[x] is worked out, TLC makes one without a list of its values (`EvalControl.KeepLazy`), and with several names for its arguments that shows: in its DOMAIN, or because it is no sequence. This is
  *   the only place at which TLC looks how something is worked out that reads no state. An EXCEPT warns each time if its place is not there.
  */
@@ -30,7 +32,11 @@ public final class Steady {
     try { return listed(one) && !TLCGlobals.isCoverageEnabled() && !Boolean.getBoolean("stla.steady.off") && new Look(names, id).pure(e); } catch (RuntimeException | StackOverflowError x) { return false; }
   }
 
+  /** Whether something in it can tell if a constant was sorted already, and nothing makes a string: then the value from the end is the one that counts. A string that TLC makes later has a later place in its order. */
+  public static int tells(SemanticNode e, SymbolNodeValueLookupProvider names, int id) { Look l = new Look(names, id); return !l.pure(e) || l.tells && l.strings ? 2 : l.tells ? 1 : 0; }
+
   private static final class Look {
+    boolean tells, strings;
     private final SymbolNodeValueLookupProvider names; private final int id; private final Set<SemanticNode> seen = Collections.newSetFromMap(new IdentityHashMap<>());
     Look(SymbolNodeValueLookupProvider n, int i) { names = n; id = i; }
     boolean pure(SemanticNode e) {
@@ -56,7 +62,7 @@ public final class Steady {
       int op = BuiltInOPs.getOpCode(n.getName()); if (op != 0) return own(op);
       Object v = Later.glance(names, n, id); if (v instanceof LazyValue) return false;
       if (v instanceof OpDefNode) { OpDefNode d = (OpDefNode) v; int o = BuiltInOPs.getOpCode(d.getName()); if (o != 0) return own(o); return !seen.add(d) || pure(d.getBody()); }
-      if (v instanceof OpValue) return QuietTool.pure(v); if (v instanceof Value) return Compiler.plain((Value) v); // one that TLC may list meanwhile could change what comes out
+      if (v instanceof OpValue) { tells |= QuietTool.tells(v); strings |= QuietTool.strings(v); return QuietTool.pure(v); } if (v instanceof Value) return Compiler.plain((Value) v); // one that TLC may list meanwhile could change what comes out
       return n.getKind() == ASTConstants.FormalParamKind || n.getKind() == ASTConstants.UserDefinedOpKind || n.getKind() == ASTConstants.BoundSymbolKind;
     }
   }

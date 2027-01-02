@@ -79,7 +79,7 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
     if (Again.holds(this)) { this.looked = n; return l; } this.constant = false; this.members = null; return null;
   }
   /** sTLA+: whether this is a constant, so that somebody may come again, and nothing speaks against such a list so far. */
-  transient boolean constant;
+  transient boolean constant; /** sTLA+: whether something in the condition can tell who has sorted a constant: 1 no, 2 yes, 0 nobody has asked yet. */ transient byte tells;
   void forget() { if (converted && was != null) { inVal = was; converted = false; } }
   public final Context con;
   public final TLCState state;
@@ -95,7 +95,7 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
     this.pred = pred;
     this.tool = tool;
     this.con = con;
-    this.state = s0.twin(); // sTLA+
+    this.state = s0 == null ? s0.copy() : s0.twin(); // sTLA+: without a state the message names TLC's own method
     if (s1 != null) {
         this.pstate = s1.twin(); // sTLA+
     } else {
@@ -410,7 +410,7 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
 
   final class Enumerator implements ValueEnumeration {
     ValueEnumeration Enum;
-    private Again had = constant ? new Again() : null; // sTLA+: what has come so far, if it may be kept
+    private Again had = Again.of(SetPredValue.this); // sTLA+: what has come so far, if it may be kept
     private Again.Members again; // sTLA+: the list, for whoever begins again and finds one
     private tlc2.tool.impl.Moment moment; // sTLA+: all members are asked in the same one
 
@@ -425,7 +425,7 @@ public class SetPredValue extends EnumerableValue implements Enumerable {
     @Override
     public final void reset() {
       final Value[] l = members(); if (l != null) { again = new Again.Members(l); return; } // sTLA+
-      this.Enum.reset(); had = constant ? new Again() : null;
+      this.Enum.reset(); had = Again.of(SetPredValue.this);
     }
 
     @Override

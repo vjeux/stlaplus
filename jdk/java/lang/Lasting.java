@@ -53,4 +53,7 @@ public final class Lasting {
 
   /** Whether a specification is being read, see `Raw.reading`. */
   public static void reading(boolean on) { Raw.reading(on); }
+
+  /** The characters of a string, and no copy of them: nobody may write into this array. For `stla.Memory.text`. */
+  public static char[] text(String s) { return s.value; }
 }

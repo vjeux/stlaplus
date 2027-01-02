@@ -23,6 +23,11 @@ public final class Memory {
     try { return (Boolean) lasting.getMethod("soft", Object[].class).invoke(null, (Object) a); } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
   }
 
+  /** The characters of a string for somebody who never changes one. sTLA+ has them in an array already and gives that one away, see `java.lang.Lasting.text`. In Java a string keeps them in another way, so they are a copy. */
+  public static char[] text(final String s) {
+    try { return (char[]) Class.forName("java.lang.Lasting").getMethod("text", String.class).invoke(null, s); } catch (ReflectiveOperationException e) { return s.toCharArray(); }
+  }
+
   /** SANY begins to read a specification, or has read it. Nearly all that it makes meanwhile is needed until the end, so looking for free memory in the middle takes time and finds little. */
   public static void reading(boolean on) {
     try { Class.forName("java.lang.Lasting").getMethod("reading", boolean.class).invoke(null, on); } catch (ReflectiveOperationException e) { }

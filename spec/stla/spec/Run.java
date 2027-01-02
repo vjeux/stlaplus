@@ -153,7 +153,7 @@ private static int doing; private static long since = System.nanoTime(); private
 /** Goes on with something else. Answers what it was before. */
 static int doing(int k) { if (COUNT == null) return 0; long t = System.nanoTime(); spent[doing] += t - since; since = t; int o = doing; doing = k; times[k]++; return o; }
 static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -> { doing(OTHER); StringBuilder b = new StringBuilder("time:"); for (int i = 0; i < spent.length; i++) b.append(' ').append(DOING[i]).append(' ').append(spent[i] / 1000000).append(" ms (").append(times[i]).append(")").append(i < spent.length - 1 ? "," : ""); count(b.toString()); })); }
-static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -> { count("total: " + byCode + " by code, " + byTlc + " with TLC, entered " + entered + " times, " + begun + " initial states by code"); count("all code written once more: " + anew + " times"); })); }
+static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -> { count("total: " + byCode + " by code, " + byTlc + " with TLC, entered " + entered + " times, " + begun + " initial states by code"); count("all code written once more: " + anew + " times"); if (MACHINE == 2) count("asked again: " + Live.twice + " answers of temporal properties"); })); }
   /** The same for what TLC's evaluator had to work out: the model, microseconds, how often, why, and what. */
   static void report(Engine e) { if (COUNT != null) synchronized (reports) { reports.add(e); } }
   private static final java.util.List<Engine> reports = new ArrayList<>(); static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -> { java.util.List<Engine> l; synchronized (reports) { l = new ArrayList<>(reports); } for (Engine e : l) says(e); })); }
@@ -288,9 +288,9 @@ static { if (COUNT != null) Runtime.getRuntime().addShutdownHook(new Thread(() -
     count("an error: the others go on"); line.release();
   }
   /** TLC's error for a state that may come from here, see {@link Exact}; null if it has to stay as it is. `r`: null if there is no code for the steps; the initial states can come from code all the same. */
-  public static Exact exact(Run r, Tool tool, boolean dump, tlc2.tool.ConcurrentTLCTrace trace, tlc2.tool.queue.IStateQueue q, Exact.Records file, TLCState s, TLCState t, Throwable e, int what, int places) throws java.io.IOException {
-    if (!EXACT || !(e instanceof RuntimeException) || (r == null || r.engine == null && !r.had) && !Start.gave) return null; if (trace instanceof Store.Trace) ((Store.Trace) trace).complete(); tlc2.tool.queue.IStateQueue d = q instanceof Store.Queue ? ((Store.Queue) q).disk : q;
-    return Exact.of(tool, file, TLCGlobals.getNumWorkers() == 1 && d instanceof tlc2.tool.queue.DiskStateQueue ? ((tlc2.tool.queue.DiskStateQueue) d).written : null, dump, s, t, e, what, places);
+  public static Exact exact(Run r, Tool tool, tlc2.tool.liveness.ILiveCheck live, boolean dump, tlc2.tool.ConcurrentTLCTrace trace, tlc2.tool.queue.IStateQueue q, Exact.Records file, TLCState s, TLCState t, Throwable e, int what, int places) throws java.io.IOException {
+    if (!EXACT || what != Exact.SHOWN && !(e instanceof RuntimeException) || (r == null || r.engine == null && !r.had) && !Start.gave) return null; if (trace instanceof Store.Trace) ((Store.Trace) trace).complete(); tlc2.tool.queue.IStateQueue d = q instanceof Store.Queue ? ((Store.Queue) q).disk : q;
+    return Exact.of(tool, live, file, TLCGlobals.getNumWorkers() == 1 && d instanceof tlc2.tool.queue.DiskStateQueue ? ((tlc2.tool.queue.DiskStateQueue) d).written : null, dump, s, t, e, what, places);
   }
   /** `-Dstla.compile.exact=false`: an error is about the states that the code has made. */
   static final boolean EXACT = !"false".equals(System.getProperty("stla.compile.exact"));

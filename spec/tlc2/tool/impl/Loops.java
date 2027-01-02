@@ -122,7 +122,7 @@ final class Loops implements ToolGlobals {
   @Jump static Value function(final Tool t, final Expr e, final Context c, final Moment m) { final Known r = e.known; return r != null && !EvalControl.isKeepLazy(m.control) ? Answers.of(t, (Reads) r, c, m) : function0(t, e, c, m); }
   @Apart private static Value function0(final Tool t, final Expr e, final Context c, final Moment m) {
     t.tick(); final Value s = t.go(e.one, c, m); final SymbolNode x = (SymbolNode) e.held; final Expr body = e.two;
-    if (!(s instanceof Reducible) || !(s instanceof Enumerable) || EvalControl.isKeepLazy(m.control) || stla.spec.Hush.hears()) {
+    if (!(s instanceof Reducible) || !(s instanceof Enumerable) || EvalControl.isKeepLazy(m.control) || stla.spec.Hush.hears() || m.s0 == null) { // TLC's own one keeps a copy of the state, and fails without one: that is so for a prime of a prime, which the configuration can make
       final OpApplNode a = (OpApplNode) e.node; final tlc2.value.impl.FcnLambdaValue f = new FcnLambdaValue(new FcnParams(a.getBdedQuantSymbolLists(), a.isBdedQuantATuple(), new Value[] {s}), a.getArgs()[0], t, c, m.s0, m.s1, m.control, m.cm); return s instanceof Reducible && !EvalControl.isKeepLazy(m.control) ? (Value) f.toFcnRcd() : f;
     }
     if (s instanceof IntervalValue) {

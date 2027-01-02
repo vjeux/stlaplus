@@ -504,6 +504,7 @@ Operator lastOp;
     * N_ConjItem junct.  If not, it reports an error by throwing an        *
     * exception.                                                           *
     ***********************************************************************/
+    if (nd.later()) return; // sTLA+: it stands to the right of the list itself, or it wouldn't be an expression here, and all that is in it stands behind its beginning in the same line
     TreeNode[] children = nd.heirs() ;
     for (int i = 0; i < children.length; i++) {
       SyntaxTreeNode child = (SyntaxTreeNode) children[i] ;
@@ -3026,6 +3027,12 @@ expecting = "Expression or Op. Symbol";
     throw new Error("Missing return statement in function");
   }
 
+  /** sTLA+: an operator in front of, between or behind its operands, with the empty prefix that SANY gives to each of them, in one node, see `Name`. `kind`: of the node around both. */
+  private SyntaxTreeNode sign(final int kind) throws ParseException {
+    final Token t; if (kind == N_GenInfixOp) { bpa("Infix Op"); t = InfixOpToken(); } else t = kind == N_GenPrefixOp ? PrefixOpToken() : PostfixOpToken();
+    lastOp = Operators.getOperator( t.unique() ); if (kind == N_GenInfixOp) epa(); return Name.of(mn, kind, t);
+  }
+
   final public SyntaxTreeNode InfixOp() throws ParseException {
   Token t;
 bpa("Infix Op") ;
@@ -4412,9 +4419,7 @@ expecting = "==";
     }
     if (sn == null) {
       numberFlag = true;
-      sn = new SyntaxTreeNode[1];
-      sn[0] =  new SyntaxTreeNode(mn, t1);
-      kind = N_Number;
+      return Name.of(mn, N_Number, t1); // sTLA+
     }
     {if (true) return new SyntaxTreeNode(mn, kind, sn);}
     throw new Error("Missing return statement in function");
@@ -4537,6 +4542,7 @@ expecting = "==";
   *************************************************************************/
 SyntaxTreeNode tn;
 int kind ;
+    if (draft && alone() && (tn = operand()) != null) return tn; // sTLA+: as in `Expression`, which comes third here
     if (jj_2_38(2) && (junctionListCtx.isAboveCurrent( getToken(1).beginColumn))) {
       switch ((jj_ntk==-1)?jj_ntk():jj_ntk) {
       case op_76:
@@ -5966,10 +5972,27 @@ SyntaxTreeNode tn;
     throw new Error("Missing return statement in function");
   }
 
+  /**
+   * sTLA+: what `ExtendableExpr` finds first, if it is a single token: a name, a number, a string or a piece of plain data. Else null, and nothing has happened. A name can go on with `(` or `!`, a number with a point, which `Number` looks for. That's so for seven of ten in a large
+   * specification, and JavaCC's way asks up to seven questions to find out. Only for the first reading: nothing is written down for messages here.
+   */
+  private SyntaxTreeNode operand() throws ParseException {
+    final int k = getToken(1).kind; if (k == STRING_LITERAL) return String(); if (k == NUMBER_LITERAL) return Number(); if (k != IDENTIFIER) return null;
+    final int b = getToken(2).kind; if (b == LBR || b == BANG) return null;
+    return Name.of(mn, N_GeneralId, jj_consume_token(IDENTIFIER));
+  }
+  /**
+   * Whether such a token is the whole expression: then an expression can't go on with what comes behind it. JavaCC's way asks that in two places, `jj_2_58` for what belongs to the operand and then `jj_2_66` for an operator. It only comes to the second one after a no from the first, so a no that
+   * is known there stands for both. Nobody has to ask again then, and the stack of operators doesn't get a node that it only gives back. In a list of conjunctions, the token has to stand to the right of its sign, as for each expression.
+   * The very first expression never goes this way, because nothing is known yet: so the operator that ends each expression on the stack has its name, and that one its number, when TLC has it.
+   */
+  private boolean alone() { return junctionListCtx.isAboveCurrent(getToken(1).beginColumn) && never(65, getToken(2)); }
+
   final public SyntaxTreeNode Expression() throws ParseException {
   SyntaxTreeNode tn, tn0, tn1, tn2;
   int kind ;
   Token t;
+  if (draft && alone() && (tn = operand()) != null) return tn; // sTLA+
   bpa("Expression");
   OperatorStack.newStack();
     label_47:
@@ -5990,8 +6013,7 @@ SyntaxTreeNode tn;
       case op_114:
       case op_115:
       case op_116:
-        tn = PrefixOp();
-                      kind = N_GenPrefixOp;
+        tn = sign(N_GenPrefixOp);
         break;
       case op_1:
       case AND:
@@ -6154,18 +6176,14 @@ SyntaxTreeNode tn;
       case op_infix_wr_uc:
       case op_118:
       case op_119:
-        tn = InfixOp();
-                      kind = N_GenInfixOp;
+        tn = sign(N_GenInfixOp);
         break;
       default:
         jj_la1[119] = jj_gen;
         jj_consume_token(-1);
         throw new ParseException();
       }
-     SyntaxTreeNode[] heirs = new SyntaxTreeNode[2];
-     heirs[0] = new SyntaxTreeNode( mn, N_IdPrefix, (SyntaxTreeNode []) null);
-     heirs[1] = tn ;
-     OperatorStack.pushOnStack(new SyntaxTreeNode(mn, kind, heirs), lastOp);
+     OperatorStack.pushOnStack(tn, lastOp); // sTLA+
      if (OperatorStack.size() != 1) {OperatorStack.reduceStack();} ;
           /*****************************************************************
           * This is probably a no-op since we can't reduce the stack at    *
@@ -6199,6 +6217,7 @@ SyntaxTreeNode tn;
   int kind ;
   Token t;
   bpa("ExtendableExpr") ;
+    if (draft && (tn = operand()) != null) OperatorStack.pushOnStack( tn, null ); else // sTLA+
     if (jj_2_56(2147483647) && (OperatorStack.preInEmptyTop())) {
       tn = Junctions();
                       OperatorStack.pushOnStack( tn, null );
@@ -6238,13 +6257,8 @@ SyntaxTreeNode tn;
         break label_48;
       }
       if (jj_2_59(2147483647) && (junctionListCtx.isAboveCurrent( getToken(1).beginColumn))) {
-        tn = PostfixOp();
-       heirs = new SyntaxTreeNode[2];
-       heirs[0] =
-         new SyntaxTreeNode( mn, N_IdPrefix, (SyntaxTreeNode []) null);
-       heirs[1] = tn ;
-       OperatorStack.pushOnStack(new SyntaxTreeNode(mn, N_GenPostfixOp, heirs),
-                                 lastOp);
+        tn = sign(N_GenPostfixOp); // sTLA+
+       OperatorStack.pushOnStack(tn, lastOp);
        if (OperatorStack.size() != 1) {OperatorStack.reduceStack();} ;
       } else if (jj_2_60(2147483647) && (junctionListCtx.isAboveCurrent( getToken(1).beginColumn))) {
         t = jj_consume_token(DOT);
@@ -6284,12 +6298,8 @@ SyntaxTreeNode tn;
     if (draft && record(getToken(1))) throw new ParseException();
     if (jj_2_66(1)) {
       if (jj_2_64(2147483647) && (junctionListCtx.isAboveCurrent( getToken(1).beginColumn))) {
-        tn = InfixOp();
-     heirs = new SyntaxTreeNode[2];
-     heirs[0] = new SyntaxTreeNode( mn, N_IdPrefix, (SyntaxTreeNode []) null);
-     heirs[1] = tn ;
-     OperatorStack.pushOnStack(new SyntaxTreeNode(mn, N_GenInfixOp, heirs),
-                               lastOp);
+        tn = sign(N_GenInfixOp); // sTLA+
+     OperatorStack.pushOnStack(tn, lastOp);
      if (OperatorStack.size() != 1) {OperatorStack.reduceStack();} ;
         label_49:
         while (true) {
@@ -6309,8 +6319,7 @@ SyntaxTreeNode tn;
           case op_114:
           case op_115:
           case op_116:
-            tn = PrefixOp();
-                        kind = N_GenPrefixOp;
+            tn = sign(N_GenPrefixOp);
             break;
           case op_1:
           case AND:
@@ -6473,18 +6482,14 @@ SyntaxTreeNode tn;
           case op_infix_wr_uc:
           case op_118:
           case op_119:
-            tn = InfixOp();
-                        kind = N_GenInfixOp;
+            tn = sign(N_GenInfixOp);
             break;
           default:
             jj_la1[121] = jj_gen;
             jj_consume_token(-1);
             throw new ParseException();
           }
-      heirs = new SyntaxTreeNode[2];
-      heirs[0] = new SyntaxTreeNode( mn, N_IdPrefix, (SyntaxTreeNode []) null);
-      heirs[1] = tn ;
-      OperatorStack.pushOnStack(new SyntaxTreeNode(mn, kind, heirs), lastOp);
+      OperatorStack.pushOnStack(tn, lastOp); // sTLA+
       if (OperatorStack.size() != 1) {OperatorStack.reduceStack();} ;
           /*****************************************************************
           * This is probably a no-op since we can't reduce the stack at    *
@@ -6537,7 +6542,7 @@ SyntaxTreeNode tn;
 
   // ExtendableExpr
   final public SyntaxTreeNode PrimitiveExp() throws ParseException {
-  SyntaxTreeNode tn, tn0, tn1, tn2;
+  SyntaxTreeNode tn, tn0 = null, tn1, tn2, name = null; // sTLA+: `name`
   SyntaxTreeNode tnOpArgs = null ;
   SyntaxTreeNode tnBangs[] = null ;
   SyntaxTreeNode[] heirs ;
@@ -6730,7 +6735,7 @@ SyntaxTreeNode tn;
       case ProofImplicitStepLexeme:
         switch ((jj_ntk==-1)?jj_ntk():jj_ntk) {
         case IDENTIFIER:
-          tn0 = ExprIdentifier();
+          name = Name.of(mn, N_GeneralId, jj_consume_token(IDENTIFIER)); // sTLA+
           break;
         case ProofStepLexeme:
         case ProofImplicitStepLexeme:
@@ -6958,12 +6963,15 @@ SyntaxTreeNode tn;
                           addHeir(tn1) ;
         }
         tnBangs = getLastHeirs() ;
+        if (name != null && tnBangs != null) tn0 = (SyntaxTreeNode) name.heirs()[1]; // sTLA+: it belongs to the prefix then
         if (tnBangs == null) {
+          if (name != null) tn1 = name; else { // sTLA+
           heirs = new SyntaxTreeNode[2];
           heirs[0] = new SyntaxTreeNode( mn, N_IdPrefix,
                                          new SyntaxTreeNode[0]);
           heirs[1] = tn0;
           tn1 = new SyntaxTreeNode(mn, N_GeneralId, heirs) ;
+          }
           if (tnOpArgs == null) {tn = tn1;}
           else { heirs    = new SyntaxTreeNode[2];
                  heirs[0] = tn1 ;
@@ -7373,18 +7381,24 @@ SyntaxTreeNode tn;
   // after the other. Nearly always the first token decides. Then the answer only depends on its kind and on whether it stands to the right of the junction list around it. So the first time the parser goes JavaCC's way (`jj_3_N`), and if that has looked at
   // nothing else (`far`), the answer is kept. How many tokens it has gone ahead is kept with it: after an error that decides which tokens were expected (`jj_save`). In one place JavaCC's way asks what is on the stack of operators, too, but that never decides: tests/compare/Looks.java asks
   // everything with different stacks.
-  private static final int KINDS = 296, KNOWN = 4;
+  private static final int KINDS = 296, PLACES = 74, KNOWN = 4;
   /** The answer for each place, kind and side: 1 yes, 2 one token ahead. Two threads can only write the same. */
-  private static final byte[] known = new byte[74 * KINDS * 2];
+  private static final byte[] known = new byte[PLACES * KINDS * 2];
   private boolean far;
   private boolean isAt(final Token t) { far = true; return t.image.equals("@"); }
+  /** Whether the next token stands to the right of the junction list around it. That doesn't make the answer depend on more than is kept with it: whoever asks this goes on to compare the kind of that token, and the side of the first two is a part of their key. */
+  private boolean above() { Token t = jj_scanpos.next; if (t == null) t = jj_scanpos.next = token_source.getNextToken(); return junctionListCtx.isAboveCurrent(t.beginColumn); }
+  /** Whether the answer at this place is known to be no, if `t` comes next. */
+  private boolean never(final int i, final Token t) { return (known[spot(i, t)] & (KNOWN | 1)) == KNOWN; }
+  /** Where the answer is. All answers about one kind of token are next to each other, because the parser asks up to twelve questions in a row about the same one. */
+  private int spot(final int i, final Token t) { return (t.kind * 2 + (junctionListCtx.isAboveCurrent(t.beginColumn) ? 1 : 0)) * PLACES + i; }
   private boolean look(final int i, final int xla) {
     final Token first = token.next; int at = -1;
     if (first != null) {
-      at = (i * KINDS + first.kind) * 2 + (junctionListCtx.isAboveCurrent(first.beginColumn) ? 1 : 0);
+      at = spot(i, first);
       final int k = known[at];
       if (k != 0) { if (!draft) { jj_la = xla - (k >> 1 & 1); jj_save(i, xla); } return (k & 1) != 0; }
-      if (draft && first.next != null) { final int q = at * KINDS + first.next.kind, e = near[place(q)]; if (e >>> 1 == q) return (e & 1) != 0; }
+      if (draft && first.next != null) { final int q = two(at, first.next), e = near[place(q)]; if (e >>> 1 == q) return (e & 1) != 0; }
     }
     far = false;
     jj_la = xla; jj_lastpos = jj_scanpos = token;
@@ -7393,12 +7407,13 @@ SyntaxTreeNode tn;
     catch(LookaheadSuccess ls) { r = true; }
     finally { if (!draft) jj_save(i, xla); }
     final int ahead = xla - jj_la;
-    if (at >= 0 && !far) { if (ahead < 2) known[at] = (byte) (KNOWN | ahead << 1 | (r ? 1 : 0)); else if (ahead == 2) { final int q = at * KINDS + first.next.kind; near[place(q)] = q << 1 | (r ? 1 : 0); } }
+    if (at >= 0 && !far) { if (ahead < 2) known[at] = (byte) (KNOWN | ahead << 1 | (r ? 1 : 0)); else if (ahead == 2) { final int q = two(at, first.next); near[place(q)] = q << 1 | (r ? 1 : 0); } }
     return r;
   }
-  /** The same if two tokens decide: the place, both kinds, the side of the first one, and the answer in the last bit. Another one can come to the same place later. No question has the number 0: that would be the first place with two tokens of kind 0, the end of the file. */
+  /** The same if two tokens decide: the place, both kinds, on which side they stand, and the answer in the last bit. Another one can come to the same place later. No question has the number 0: that would be the first place with two tokens of kind 0, the end of the file. */
   private static final int[] near = new int[1024];
   private static int place(final int q) { return q * 0x9E3779B1 >>> 22; }
+  private int two(final int at, final Token t) { return (at * KINDS + t.kind) * 2 + (junctionListCtx.isAboveCurrent(t.beginColumn) ? 1 : 0); }
   private boolean jj_3(final int i) {
     switch (i) {
       case 0: return jj_3_1();
@@ -9027,12 +9042,12 @@ SyntaxTreeNode tn;
     Token xsp;
     xsp = jj_scanpos;
     lookingAhead = true;
-    jj_semLA = junctionListCtx.isAboveCurrent( getToken(1).beginColumn);
+    jj_semLA = above();
     lookingAhead = false;
     if (!jj_semLA || jj_3R_147()) {
     jj_scanpos = xsp;
     lookingAhead = true;
-    jj_semLA = junctionListCtx.isAboveCurrent( getToken(1).beginColumn);
+    jj_semLA = above();
     lookingAhead = false;
     if (!jj_semLA || jj_3R_148()) {
     jj_scanpos = xsp;
@@ -9191,12 +9206,12 @@ SyntaxTreeNode tn;
     Token xsp;
     xsp = jj_scanpos;
     lookingAhead = true;
-    jj_semLA = junctionListCtx.isAboveCurrent( getToken(1).beginColumn);
+    jj_semLA = above();
     lookingAhead = false;
     if (!jj_semLA || jj_3R_102()) {
     jj_scanpos = xsp;
     lookingAhead = true;
-    jj_semLA = junctionListCtx.isAboveCurrent( getToken(1).beginColumn);
+    jj_semLA = above();
     lookingAhead = false;
     if (!jj_semLA || jj_3R_103()) return true;
     }
@@ -9399,17 +9414,17 @@ SyntaxTreeNode tn;
     Token xsp;
     xsp = jj_scanpos;
     lookingAhead = true;
-    jj_semLA = junctionListCtx.isAboveCurrent( getToken(1).beginColumn);
+    jj_semLA = above();
     lookingAhead = false;
     if (!jj_semLA || jj_3R_96()) {
     jj_scanpos = xsp;
     lookingAhead = true;
-    jj_semLA = junctionListCtx.isAboveCurrent( getToken(1).beginColumn);
+    jj_semLA = above();
     lookingAhead = false;
     if (!jj_semLA || jj_3R_97()) {
     jj_scanpos = xsp;
     lookingAhead = true;
-    jj_semLA = junctionListCtx.isAboveCurrent( getToken(1).beginColumn);
+    jj_semLA = above();
     lookingAhead = false;
     if (!jj_semLA || jj_3R_98()) return true;
     }
@@ -9701,12 +9716,12 @@ SyntaxTreeNode tn;
     Token xsp;
     xsp = jj_scanpos;
     lookingAhead = true;
-    jj_semLA = junctionListCtx.isAboveCurrent( getToken(1).beginColumn);
+    jj_semLA = above();
     lookingAhead = false;
     if (!jj_semLA || jj_3R_188()) {
     jj_scanpos = xsp;
     lookingAhead = true;
-    jj_semLA = junctionListCtx.isAboveCurrent( getToken(1).beginColumn);
+    jj_semLA = above();
     lookingAhead = false;
     if (!jj_semLA || jj_3R_189()) {
     jj_scanpos = xsp;
@@ -9796,12 +9811,12 @@ SyntaxTreeNode tn;
     }
     xsp = jj_scanpos;
     lookingAhead = true;
-    jj_semLA = junctionListCtx.isAboveCurrent( getToken(1).beginColumn);
+    jj_semLA = above();
     lookingAhead = false;
     if (!jj_semLA || jj_3R_124()) {
     jj_scanpos = xsp;
     lookingAhead = true;
-    jj_semLA = junctionListCtx.isAboveCurrent( getToken(1).beginColumn);
+    jj_semLA = above();
     lookingAhead = false;
     if (!jj_semLA || jj_3R_125()) return true;
     }

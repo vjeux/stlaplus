@@ -8,8 +8,8 @@ import tlc2.value.impl.*;
 
 /** For tests: what TLC's evaluator says to the next states that the code has made, see `-Dstla.compile.machine=2`. */
 final class Judge {
-  private final Engine engine; private final QuietTool quiet; private Action[] actions;
-  Judge(Engine e) { engine = e; quiet = e.comp.quiet; }
+  private final Engine engine; private final QuietTool quiet; private Action[] actions; /** Whether TLC takes the fingerprint of something else than the whole state, so that a part of it can stay as it was written. */ private final boolean hidden;
+  Judge(Engine e) { engine = e; quiet = e.comp.quiet; hidden = e.tool.getViewSpec() != null || Keys.symmetric(e.tool); }
   /** Steps that TLC's evaluator may take for the next states of one action. */
   private static final int MOST = 3000000;
 
@@ -21,7 +21,7 @@ final class Judge {
     if (actions == null) actions = copies(); if (actions[i] == null) return; List<TLCState> r = new ArrayList<>(); java.util.function.Supplier<String> at = () -> " in action " + actions[i].getLocation() + " from\n" + s; // only for an error: the text of a set counts what it is made of, and that lists TLC's own object
     // Up to symmetry TLC can fail when it makes the fingerprint, because it compares values for it. It says so itself when it gets the state.
     boolean[] made = {false}; INextStateFunctor f = new INextStateFunctor() { @Override public Object addElement(TLCState x, Action y, TLCState t) { made[0] = true; t.fingerPrint(); made[0] = false; r.add(t.copy()); return this; } };
-    try { quiet.allow(MOST); quiet.follow(); follow(actions[i].con, engine.actions[i].con); quiet.walk(actions[i], s, f); } catch (QuietTool.Stop e) { return; } catch (RuntimeException | StackOverflowError e) { if (made[0] && engine.keys != null && !engine.keys.asks()) return; throw new IllegalStateException("TLC fails" + at.get() + "\n" + e); }
+    try { quiet.allow(MOST); quiet.follow(); follow(actions[i].con, engine.actions[i].con); quiet.walk(actions[i], s, f); } catch (QuietTool.Stop e) { return; } catch (RuntimeException | StackOverflowError e) { if (made[0] && (engine.keys != null ? !engine.keys.asks() : engine.tool.getViewSpec() != null)) return; /* the VIEW fails, and the code leaves that to TLC */ throw new IllegalStateException("TLC fails" + at.get() + "\n" + e); }
     if (r.size() != l.size()) throw new IllegalStateException(l.size() + " next states, and " + r.size() + " by TLC" + at.get());
     for (int k = 0; k < r.size(); k++) for (int j = 0; j < engine.shapes.length; j++) {
       Value v = engine.given(l.get(k), j), w = engine.given(r.get(k), j);
@@ -31,9 +31,11 @@ final class Judge {
   /**
    * Whether two values are written in the same way. What TLC keeps without a list has to be the very same object: the code can copy it, but knows nothing of it.
    * That is so for a function, too, after its fingerprint has filled in the list of its values: IsFiniteSet and the texts of some errors still tell the difference.
+   * With a VIEW that leaves a function out, nobody has sorted what stands in its domain yet, {2, 0} in {2, 0} :> 7 or [b |-> 1, a |-> 2] in [b |-> 1, a |-> 2] :> 7, and the code has. So TLC's value is compared as it is when somebody has sorted it: that nobody sees the difference is the question of `Unsorted`, and not of this check.
+   * A set there is sorted by TLC itself before it says how many there are, goes through them or writes them. Only `\in`, `\cup`, `\cap` and `\` look at them as they stand, and get the same members, or an error: for that one TLC's evaluator makes all states on the way again (`Exact`).
    */
   private boolean alike(Value a, Value b) {
-    if (a == b) return true; Value c = settled(b); if (c != null) b = c; if (!Engine.listed(b) && Terms.keeps(b)) return Terms.keeps(a) && same(a, b); if (Engine.listed(b)) return Engine.listed(a) && Questions.written(a, b) && a.toString().equals(b.toString()); if (a.getClass() != b.getClass()) return false;
+    if (a == b) return true; Value c = settled(b); if (c != null) b = c; if (!Engine.listed(b) && Terms.keeps(b)) return Terms.keeps(a) && same(a, b); if (Engine.listed(b)) return Engine.listed(a) && Questions.written(a, b) && a.toString().equals(b.toString()); if (hidden) { Value s = Questions.sorted(b); if (s != null) return alike(a, s); } if (a.getClass() != b.getClass()) return false;
     if (a instanceof TupleValue) return alike(((TupleValue) a).elems, ((TupleValue) b).elems); if (a instanceof RecordValue) { RecordValue x = ((RecordValue) a).snapshot(), y = ((RecordValue) b).snapshot(); return Arrays.equals(x.names, y.names) && alike(x.values, y.values); }
     if (a instanceof FcnRcdValue) { FcnRcdValue f = (FcnRcdValue) a, g = (FcnRcdValue) b; return (f.intv == null) == (g.intv == null) && (f.intv != null ? f.intv.equals(g.intv) : alike(f.domain, g.domain)) && alike(f.values, g.values); } return false;
   }

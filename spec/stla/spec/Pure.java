@@ -24,6 +24,11 @@ final class Pure {
   boolean again;
   /** Whether all constants have to be listed and sorted already. TLC lists others when it needs that for the first time, and from then on looks for a value in another way. */
   boolean still;
+  /**
+   * Whether it may only depend on the state, and not on the next one: no prime and nothing temporal in all that it comes to. SANY's level doesn't say that. It is for the text as it was written, but the configuration can put another definition in place of one that is used there, and for an operator that is handed
+   * on, as in `Apply(Act, 1)`, TLC's own bound (`getLevelBound`) doesn't look at all of it either. ENABLED counts as a prime here, too: whoever wants to keep a value for a state has no need for it.
+   */
+  boolean state;
   /** Whether something may print: then only the order counts, and how often it is evaluated. */
   boolean prints;
   /**
@@ -34,6 +39,8 @@ final class Pure {
   boolean warns;
   /** Whether something in it goes through a set as TLC holds it at that moment, see `QuietTool.folds`: once somebody has listed the set, it can give something else for the same state. */
   boolean folds;
+  /** Whether something in it can tell if somebody has listed or sorted a value already, see `QuietTool.tells`. */
+  boolean tells;
   /** Whether TLCGet("level") is as good as any other expression: it only depends on the state, but not on its values alone. */
   boolean level;
 
@@ -49,8 +56,8 @@ final class Pure {
   private boolean value(Object v) {
     if (v instanceof LazyValue) { LazyValue z = (LazyValue) v; return !seen.add(z) || of1(z.expr) && all1(z.con); }
     if (v instanceof OpDefNode) return operator((OpDefNode) v);
-    if (prints && QuietTool.prints(v) || again && QuietTool.writes(v)) return true;
-    if (v instanceof OpValue) { folds |= QuietTool.folds(v); return QuietTool.pure(v) && !(v instanceof OpLambdaValue); }
+    if (prints && QuietTool.prints(v) || again && QuietTool.writes(v)) { tells = true; return true; }
+    if (v instanceof OpValue) { tells |= QuietTool.tells(v); folds |= QuietTool.folds(v); return QuietTool.pure(v) && !(v instanceof OpLambdaValue); }
     if (still && v instanceof Value && !Compiler.plain((Value) v)) { Value s = v instanceof UserValue ? tlc2.value.impl.Filled.range((Value) v) : (Value) v; return tlc2.value.impl.Filled.own((Value) v) && (s == null || Compiler.plain(s)); }
     return v instanceof Value ? done((Value) v) : v instanceof OpDeclNode || v instanceof FormalParamNode; // a variable, too: see `Held`. But not the name of a theorem or an assumption, whose formula nobody here has looked at
   }
@@ -68,8 +75,10 @@ final class Pure {
     if (v instanceof UserValue) { Value s = Filled.range(v); return Filled.own(v) && (s == null || done(s)); } Value[] l = Filled.parts(v); return l.length > 0 ? done(l) : v instanceof TupleValue || v instanceof RecordValue; // empty ones; nothing is known of any other kind
   }
   private boolean done(Value[] l) { for (Value v : l) if (!done(v)) return false; return true; }
-  private boolean operator(OpDefNode d) { return BuiltInOPs.getOpCode(d.getName()) != 0 || !seen.add(d) || of1(d.getBody()); }
-  private boolean symbol(SymbolNode n) { return BuiltInOPs.getOpCode(n.getName()) != 0 || value(tool.glance(n)); }
+  private boolean operator(OpDefNode d) { int op = BuiltInOPs.getOpCode(d.getName()); return op != 0 ? !state || !other(op) : !seen.add(d) || of1(d.getBody()); }
+  private boolean symbol(SymbolNode n) { int op = BuiltInOPs.getOpCode(n.getName()); return op != 0 ? !state || !other(op) : value(tool.glance(n)); }
+  /** Whether a built-in operator asks for something in another state than this one. */
+  private static boolean other(int op) { return op == ToolGlobals.OPCODE_enabled || BuiltInOPs.isAction(op) || BuiltInOPs.isTemporal(op); }
   /** `Assert(FALSE, e)`: it always fails. With a condition that can hold, TLC makes the string as well, and goes on. */
   private boolean fails(OpApplNode a) {
     if (a.getArgs().length != 2 || !(a.getArgs()[0] instanceof OpApplNode) || !QuietTool.asserts(tool.lookup(a.getOperator(), Context.Empty, false))) return false;

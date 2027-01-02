@@ -6,8 +6,10 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Set;
+import tla2sany.semantic.ExprNode;
 import tla2sany.semantic.ExprOrOpArgNode;
 import tla2sany.semantic.FormalParamNode;
+import tla2sany.semantic.LevelConstants;
 import tla2sany.semantic.OpApplNode;
 import tla2sany.semantic.OpArgNode;
 import tla2sany.semantic.OpDefNode;
@@ -140,6 +142,13 @@ public final class QuietTool extends Tool {
   /** Whether an operator in Java can find something else in a set that TLC keeps as it was written than in its list: each one that isn't known. */
   public static boolean folds(Object v) { return v instanceof OpValue && !(v instanceof OpLambdaValue || v instanceof OpRcdValue) && folds(method(v)); }
   private static boolean folds(String s) { return !SAME.contains(s) && !NO_SETS.contains(s.substring(0, Math.max(0, s.lastIndexOf('.')))); }
+  /**
+   * Whether an operator in Java can tell if somebody has listed or sorted a value already: it can find something else then, or fail. TLC says itself which ones do, see `tests/spec/Tells.java`. All others give equal values for equal ones, however they are written. So as long as none of these stands in an expression, and what comes out is listed and sorted, it doesn't matter who has sorted something in between;
+   * with one, whoever keeps the value has to know that everything was sorted before it was worked out, and not only afterwards: the expression itself can have done it.
+   */
+  public static boolean tells(Object v) { return folds(v) || writes(v) || (kind(v) & (MADE | FIRST)) != 0; }
+  /** Whether it can make a string that TLC may not have had before. */
+  public static boolean strings(Object v) { return (kind(v) & STRINGS) != 0; }
   public static boolean finite(Object v) { return v instanceof MethodValue && (kind(v) & FINITE) != 0; }
   // Classes that do the same with a function whether TLC keeps it as it was written or as a list of its values, as long as it has that list. All of TLC's own and all of the CommunityModules do, but for `IsFiniteSet` and `IsInjective`: the one fails for the first kind, and the other one sorts the values of the first kind, and so it also compares those behind two equal ones.
   private static final String[] OTHERS = {"tlc2.overrides.CBOR", "tlc2.overrides.CSV", "tlc2.overrides.GraphViz", "tlc2.overrides.IOUtils", "tlc2.overrides.Json", "tlc2.overrides.SVG", "tlc2.overrides.Statistics", "tlc2.overrides.TLCExt"};
@@ -198,10 +207,15 @@ public final class QuietTool extends Tool {
     if (expr.getBdedQuantBounds() != null) loop(expr, op); return evalApplImpl(expr, c, s0, s1, control, cm);
   }
   private Value java(OpValue v, ExprOrOpArgNode[] args, Context c, TLCState s0, TLCState s1, int control, CostModel cm) {
-    int k = known(v); if (k == 0) throw new Stop("the method " + method(v));
+    int k = known(v); if (k == 0) throw new Stop("the method " + method(v)); if (k == EVAL && text(args[0])) { c = Context.Empty; s0 = s1 = TLCState.Empty; control = EvalControl.Clear; }
     Value[] a = new Value[args.length]; for (int i = 0; i < a.length; i++) a[i] = eval(args[i], c, s0, s1, control, cm);
     return called(v, k, a, control);
   }
+  /**
+   * Whether the argument of TLCEval is a constant by its text, and has no names of whoever stands around it. TLC works that out without a state and keeps it, whatever the configuration has put in place of a definition that is used there. So it is done in the same way here: if it needs a state after all, it fails, and then TLC does it. With any name around it TLC takes
+   * the state, also if nobody asks for that name. Who that is isn't known here, but if it needs no state, both ways give the same.
+   */
+  public static boolean text(ExprOrOpArgNode e) { if (!(e instanceof ExprNode) || e.getLevel() != LevelConstants.ConstantLevel) return false; for (Object n : e.getAllParams()) if (n instanceof FormalParamNode) return false; return true; }
   /** What an operator in Java makes of these values. */
   public Value called(OpValue v, Value[] a) { try { return called1(v, a); } catch (tlc2.value.impl.Filled.Late e) { return called1(v, a); } }
   private Value called1(OpValue v, Value[] a) { left = Integer.MAX_VALUE; int k = known(v); if (k == 0) throw new Stop("the method " + method(v)); int q = tlc2.value.impl.Filled.begin(); Value r; try { r = called(v, k, a, EvalControl.Clear); } finally { tlc2.value.impl.Filled.end(q); } tlc2.value.impl.Filled.sure(q); return r; }

@@ -27,11 +27,32 @@ import util.ToolIO;
  *
  *   java -Xss256m [-Dlib=DIR] [-Dpcal=true] -cp CLASSES:tla2tools.jar Trees.java DIR...
  *
+ * `-Dfirst=deep|place|text|comments|some`: another question comes before, see `before`. The numbers have to be the same.
+ *
  * `lib`: where modules are that are not beside the one that needs them. `pcal`: also what `pcal.Validator` finds out and prints about each file. Add `-XX:-OmitStackTraceInFastThrow` for that: without it Java
  * leaves out the text of an exception that comes often.
  */
 public class Trees {
   static long nodes, sum;
+  /** What is asked before everything else: some nodes only make the ones below them when somebody wants to see them, and then it mustn't matter which question comes first. */
+  static final String first = System.getProperty("first");
+
+  /** `deep`: each node for its heirs, from the last one to the first and from the bottom up. `place`, `text`, `comments`: this question for each node that is there already. `some`: some nodes for their heirs, and those for theirs once more, others for nothing. */
+  static void before(SyntaxTreeNode n) {
+    int k = nodes % 3 == 0 ? 1 : 0; nodes++;
+    switch (first) {
+      case "place": n.getLocation(); n.getLevel(); n.getParent(); break;
+      case "text": n.getHumanReadableImage(); break;
+      case "comments": n.getAttachedComments(); break;
+      case "some": if (k == 1) { n.zero(); n.getHeirs(); } break;
+      case "deep": break;
+      default: throw new IllegalArgumentException(first);
+    }
+    TreeNode[] l = first.equals("some") && k == 0 && nodes % 2 == 0 ? new TreeNode[0] : n.heirs();
+    for (int i = l.length - 1; i >= 0; i--) before((SyntaxTreeNode) l[i]);
+    if (first.equals("deep")) { n.getParent(); n.one(); }
+  }
+
 
   public static void main(String[] args) throws Exception {
     PrintStream out = System.out, none = new PrintStream(OutputStream.nullOutputStream());
@@ -54,6 +75,7 @@ public class Trees {
         for (String unit : new TreeSet<>(spec.parseUnitContext.keySet())) {
           ParseUnit u = spec.parseUnitContext.get(unit);
           if (u.getParseTree() == null) continue;
+          if (first != null) { long had = nodes; nodes = 0; before((SyntaxTreeNode) u.getParseTree()); nodes = had; }
           look((SyntaxTreeNode) u.getParseTree());
           add(((SyntaxTreeNode) u.getParseTree()).getHumanReadableImage().hashCode());
           ModulePointer m = (ModulePointer) of(ParseUnit.class, u, "rootModule");

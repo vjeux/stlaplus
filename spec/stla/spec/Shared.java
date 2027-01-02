@@ -95,7 +95,22 @@ final class Shared {
 
   /** What has been put in for a name, by a call or by an INSTANCE, wherever that was, and what happens to the value of the name. */
   private final Map<SymbolNode, List<SemanticNode>> given = new IdentityHashMap<>(); private final Map<SymbolNode, Integer> used = new IdentityHashMap<>();
-  private void give(SymbolNode n, SemanticNode e) { List<SemanticNode> l = given.computeIfAbsent(n, k -> new ArrayList<>()); for (SemanticNode x : l) if (x == e) return; l.add(e); Integer u = used.get(n); if (u != null) look(e, u); }
+  private void give(SymbolNode n, SemanticNode e) { List<SemanticNode> l = given.computeIfAbsent(n, k -> new ArrayList<>()); for (SemanticNode x : l) if (x == e) return; l.add(e); Integer u = used.get(n); if (u != null) look(e, u); List<Goes> g = left.get(n); if (g != null) for (Goes x : g.toArray(new Goes[0])) goes(e, x.set, x.use); }
+  /** A set on the right of `\in` or `\subseteq`, and what happens to it if a variable with a prime stands on the left. */
+  private static final class Goes { final SemanticNode set; final int use; Goes(SemanticNode s, int u) { set = s; use = u; } }
+  /** For each name on the left of one of these: the sets on the right. */ private final Map<SymbolNode, List<Goes>> left = new IdentityHashMap<>(); /** The names of operators that are passed on: nobody here knows what they get. */ private final Set<SymbolNode> handed = Collections.newSetFromMap(new IdentityHashMap<>());
+  /**
+   * x' \in S goes through S, and y \in S doesn't. TLC finds the variable with a prime in `getVar`, which follows each name to whatever stands for it. So SANY's level of the left side isn't enough: in `Is(p, T) == p \in T` it is that of a constant, also for Is(x', S), and a definition can be one that the configuration has put there. Up to 1.57.0 only the level counted.
+   */
+  private void goes(SemanticNode e, SemanticNode set, int use) {
+    for (int i = 0; i < 20; i++) {
+      if (found) return; if (primed(e)) { look(set, use); return; } if (e instanceof LabelNode) { e = ((LabelNode) e).getBody(); continue; } if (e instanceof LetInNode) { e = ((LetInNode) e).getBody(); continue; } if (e instanceof SubstInNode) { e = ((SubstInNode) e).getBody(); continue; }
+      if (!(e instanceof OpApplNode)) return; SymbolNode n = ((OpApplNode) e).getOperator(); if (BuiltInOPs.getOpCode(n.getName()) != 0) return; if (handed.contains(n)) { look(set, use); return; }
+      Object v = tool.lookup(n, Context.Empty, false); if (v instanceof OpDefNode && v != n || n instanceof OpDefNode) { if (!(v instanceof OpDefNode)) return; if (BuiltInOPs.getOpCode(((OpDefNode) v).getName()) != 0) return; e = ((OpDefNode) v).getBody(); continue; }
+      List<Goes> g = left.computeIfAbsent(n, k -> new ArrayList<>()); for (Goes x : g) if (x.set == set && x.use >= use) return; g.add(new Goes(set, use)); List<SemanticNode> l = given.get(n); if (l != null) for (SemanticNode x : l.toArray(new SemanticNode[0])) goes(x, set, use); return;
+    }
+    look(set, use);
+  }
   private void name(SymbolNode n, int use) {
     if (found) return; at = n; Object v = tool.lookup(n, Context.Empty, false);
     if (v instanceof OpDefNode && BuiltInOPs.getOpCode(((OpDefNode) v).getName()) == 0) { if (once(v, use)) look(((OpDefNode) v).getBody(), use); }
@@ -109,12 +124,12 @@ final class Shared {
       case ASTConstants.LetInKind: look(((LetInNode) e).getBody(), use); return; // the definitions are found by their names
       case ASTConstants.SubstInKind: for (Subst s : ((SubstInNode) e).getSubsts()) give(s.getOp(), s.getExpr()); look(((SubstInNode) e).getBody(), use); return;
       case ASTConstants.LabelKind: look(((LabelNode) e).getBody(), use); return;
-      case ASTConstants.OpArgKind: name(((OpArgNode) e).getOp(), ANY); return;
+      case ASTConstants.OpArgKind: { SymbolNode n = ((OpArgNode) e).getOp(); name(n, ANY); Object v = tool.lookup(n, Context.Empty, false); if (v instanceof OpDefNode && ((OpDefNode) v).getParams() != null) for (FormalParamNode p : ((OpDefNode) v).getParams()) if (handed.add(p)) { List<Goes> g = left.get(p); if (g != null) for (Goes x : g.toArray(new Goes[0])) look(x.set, x.use); } return; }
       case ASTConstants.NumeralKind: case ASTConstants.DecimalKind: case ASTConstants.StringKind: case ASTConstants.AtNodeKind: return;
       default: found = true;
     }
   }
-  /** Whether there is a variable with a prime in it: then x' \in S can go through S. */
+  /** Whether there is a prime in it, as it is written. */
   private static boolean primed(SemanticNode e) { return !(e instanceof ExprNode) || ((ExprNode) e).getLevel() >= LevelConstants.ActionLevel; }
   private void look(OpApplNode e, int use) {
     ExprOrOpArgNode[] a = e.getArgs(); int op = BuiltInOPs.getOpCode(e.getOperator().getName());
@@ -125,9 +140,10 @@ final class Shared {
     // A filter keeps the set, but only goes through it. A function hands it out as its domain.
     if (e.getBdedQuantBounds() != null) for (ExprNode x : e.getBdedQuantBounds()) look(x, op == ToolGlobals.OPCODE_fc || op == ToolGlobals.OPCODE_nrfs || op == ToolGlobals.OPCODE_rfs ? ANY : op == ToolGlobals.OPCODE_sso && use == IN ? IN : OUT);
     switch (op) {
-      case ToolGlobals.OPCODE_in: case ToolGlobals.OPCODE_notin: look(a[0], ANY); look(a[1], primed(a[0]) ? OUT : IN); return;
+      case ToolGlobals.OPCODE_in: look(a[0], ANY); look(a[1], IN); goes(a[0], a[1], OUT); return;
+      case ToolGlobals.OPCODE_notin: look(a[0], ANY); look(a[1], primed(a[0]) ? OUT : IN); return;
       case ToolGlobals.OPCODE_fa: look(a[0], IN); look(a[1], ANY); return;
-      case ToolGlobals.OPCODE_subseteq: look(a[0], OUT); look(a[1], primed(a[0]) ? ANY : IN); return;
+      case ToolGlobals.OPCODE_subseteq: look(a[0], OUT); look(a[1], IN); goes(a[0], a[1], ANY); return;
       // To go through SUBSET S, TLC counts the members of S.
       case ToolGlobals.OPCODE_subset: look(a[0], use == IN ? IN : ANY); return;
       case ToolGlobals.OPCODE_cp: case ToolGlobals.OPCODE_sof: for (int i = 0; i < a.length; i++) look(a[i], op == ToolGlobals.OPCODE_sof && i == 0 ? ANY : use); return;

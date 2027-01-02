@@ -9,6 +9,8 @@ namespace stla
 // - The value is listed and sorted, with all that is in it, as TLC has worked it out, before anybody has sorted it. A set that TLC keeps as it was written gets a list when somebody compares it, and shows that later; so does the order of the fields in a record.
 // - All definitions in it that have a value of their own have one that is listed and sorted. Else TLC lists it while it works out the expression, and whoever goes through that value afterwards gets the members in order: `Op == IF U = {0, 1, 2, 3} THEN 1 ELSE 2` with
 //   `U == UNION {{3, 0}, 1..2}`. TLC works out these constants before the definitions, so this is only known at the end, and `SpecProcessor` asks once more then.
+// - If something in it can tell whether somebody has sorted a constant (`QuietTool.tells`), as `FoldBag` does, it is worked out once more at the end, and that value is kept: the first time, the definitions had no values yet, and TLC made them anew each time, as they are written. From the moment on when they have one, it is sorted. Up to 1.59.0 the first value was kept: with
+//   `B == (5 :> 1) @@ (3 :> 1)` and `First <- Folded`, a fold over B that keeps the first one, each use in TLC said 3 and here it was 5, or the other way round.
 // - No function is made in it. Where the function of f[x] is worked out, TLC makes one without a list of its values (`EvalControl.KeepLazy`), and with several names for its arguments that shows: in its DOMAIN, or because it is no sequence. This is
 //   the only place at which TLC looks how something is worked out that reads no state. An EXCEPT warns each time if its place is not there.
 // class stla.spec.Steady
@@ -53,6 +55,13 @@ pub fn Steady.same(e: SemanticNode, one: IValue, names: SymbolNodeValueLookupPro
     return false
 }
 
+/// Whether something in it can tell if a constant was sorted already, and nothing makes a string: then the value from the end is the one that counts. A string that TLC makes later has a later place in its order.
+pub fn Steady.tells(e: SemanticNode, names: SymbolNodeValueLookupProvider, id: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, 1, vm)?
+    let l: Steady_Look = Steady_Look.new(names, id, vm, mut th)?.keep(sf, 0, vm)
+    return leave(if !Steady_Look.pure(l.nn(0x25c2d3e)?, e, vm, mut th)? || (l.nn(0xdaf8ffa)?.tells_(vm) && l.nn(0xfeebda4)?.strings_(vm)) { 2 } else { if l.nn(0xdaf8ffa)?.tells_(vm) { 1i32 } else { 0 } }, sf, mut th)
+}
+
 // class stla.spec.Steady$Look
 @derive(Copy, Eq) pub struct Steady_Look { pub r: u32 }
 pub const Steady_Look.null: Steady_Look = Steady_Look { r: 0 }
@@ -60,14 +69,18 @@ pub const Steady_Look.null: Steady_Look = Steady_Look { r: 0 }
 @inline(always) pub fn Steady_Look.keep(this: Steady_Look, sf: u32, k: u64, vm: VM) -> Steady_Look { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[sf.to_u64() + k].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Steady_Look.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Steady_Look }
 @inline(always) pub fn Steady_Look.cast(o: u32, vm: VM) -> Steady_Look fails { Ex } { if o != 0 && !Steady_Look.is(o, vm) { fail badCast(o, C_Steady_Look, vm) }; Steady_Look { r: o } }
-@inline(always) pub fn Steady_Look.names_(this: Steady_Look, vm: VM) -> SymbolNodeValueLookupProvider { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; SymbolNodeValueLookupProvider { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Steady_Look.tells_(this: Steady_Look, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Steady_Look.tells_set(this: Steady_Look, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Steady_Look.strings_(this: Steady_Look, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Steady_Look.strings_set(this: Steady_Look, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Steady_Look.names_(this: Steady_Look, vm: VM) -> SymbolNodeValueLookupProvider { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; SymbolNodeValueLookupProvider { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
 /// For an object that was just made: nothing was collected since then.
-@inline(always) pub fn Steady_Look.names_new(this: Steady_Look, v: SymbolNodeValueLookupProvider, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
-@inline(always) pub fn Steady_Look.names_set(this: Steady_Look, v: SymbolNodeValueLookupProvider, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
-@inline(always) @overflow(wrap) pub fn Steady_Look.id_(this: Steady_Look, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
-@inline(always) @overflow(wrap) pub fn Steady_Look.id_set(this: Steady_Look, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
-@inline(always) pub fn Steady_Look.seen_(this: Steady_Look, vm: VM) -> Set_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Set_java { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn Steady_Look.seen_set(this: Steady_Look, v: Set_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
+@inline(always) pub fn Steady_Look.names_new(this: Steady_Look, v: SymbolNodeValueLookupProvider, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Steady_Look.names_set(this: Steady_Look, v: SymbolNodeValueLookupProvider, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
+@inline(always) @overflow(wrap) pub fn Steady_Look.id_(this: Steady_Look, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Steady_Look.id_set(this: Steady_Look, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 4].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Steady_Look.seen_(this: Steady_Look, vm: VM) -> Set_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; Set_java { r: m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Steady_Look.seen_set(this: Steady_Look, v: Set_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.Relaxed); vm.wrote(this.r) }
 
 pub fn Steady_Look.init(this: Steady_Look, n: SymbolNodeValueLookupProvider, i: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
@@ -78,7 +91,7 @@ pub fn Steady_Look.init(this: Steady_Look, n: SymbolNodeValueLookupProvider, i: 
 }
 pub fn Steady_Look.new(a0: SymbolNodeValueLookupProvider, a1: i32, vm: VM, mut th: Th) -> Steady_Look needs { Os } fails { Ex } {
     let sf = th.enter(1, 1, vm)?
-    let this = Steady_Look { r: alloc(C_Steady_Look, 4, vm, mut th)? }.keep(sf, 0, vm)
+    let this = Steady_Look { r: alloc(C_Steady_Look, 6, vm, mut th)? }.keep(sf, 0, vm)
     this.init(a0, a1, vm, mut th)?
     published()
     return leave(this, sf, mut th)
@@ -198,6 +211,8 @@ pub fn Steady_Look.name(this: Steady_Look, n: SymbolNode, vm: VM, mut th: Th) ->
         return leave(!Collection.add_v(Collection { r: this.seen_(vm).r }.nn(0xcf34cc9)?, Object { r: d.r }, vm, mut th)? || Steady_Look.pure(this, SemanticNode { r: OpDefNode.getBody(d.nn(0x33926a1)?, vm).r }, vm, mut th)?, sf, mut th)
     }
     if OpValue.is(v.r, vm) {
+        this.tells_set(bor(this.tells_(vm), QuietTool.tells(v, QuietTool.on(vm, mut th)?, mut th)?), vm)
+        this.strings_set(bor(this.strings_(vm), QuietTool.strings_Object(v, QuietTool.on(vm, mut th)?, mut th)?), vm)
         return leave(QuietTool.pure(v, QuietTool.on(vm, mut th)?, mut th)?, sf, mut th)
     }
     if Value.is(v.r, vm) {

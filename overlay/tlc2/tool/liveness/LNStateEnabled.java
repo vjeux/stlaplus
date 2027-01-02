@@ -53,10 +53,11 @@ class LNStateEnabled extends LNState {
 		if (quiet == 0) { quiet = (byte) (tlc2.tool.impl.Once.quiet(tool, getContext(), this.pred, this.subscript) ? 2 : 1); }
 		if (quiet == 1 || tlc2.value.impl.Foreign.any || !(tool instanceof tlc2.tool.impl.FastTool)) { return eval1(tool, s1, s2); } // after an error, TLC does it once more and writes down each expression that it comes to
 		final tlc2.value.impl.Value k = known.value(s1);
-		if (k != null) { return ((tlc2.value.impl.BoolValue) k).val; }
+		if (k != null) { final boolean b = ((tlc2.value.impl.BoolValue) k).val; if (tlc2.tool.impl.Once.CHECK && eval1(tool, s1, s2) != b) { throw new IllegalStateException("ENABLED was " + b + " for this state, and isn't any more: " + s1); } return b; }
 		final int w = tlc2.output.MP.warned;
+		final tlc2.value.IValue[] x = tlc2.tool.impl.Once.still(s1); // before TLC compares anything
 		final boolean r = eval1(tool, s1, s2);
-		known.keep(s1, r ? tlc2.value.impl.BoolValue.ValTrue : tlc2.value.impl.BoolValue.ValFalse, w);
+		known.keep(x, r ? tlc2.value.impl.BoolValue.ValTrue : tlc2.value.impl.BoolValue.ValFalse, w);
 		return r;
 	}
 	private boolean eval1(ITool tool, TLCState s1, TLCState s2) {

@@ -143,7 +143,10 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
     final Map<tla2sany.semantic.SymbolNode, tlc2.value.impl.Value> steadies = new java.util.IdentityHashMap<>();
     // sTLA+: the same while the definitions still get their values. Each value that comes can be one that TLC keeps as it was written, and then working out the constant again lists it. So whoever takes one asks again if there is another value since the last time.
     private final Map<tla2sany.semantic.SymbolNode, Integer> looked = new java.util.IdentityHashMap<>();
+    // sTLA+: those in which something can tell whether a definition is sorted already, see `stla.spec.Steady`: nobody takes them before all definitions have their values
+    private final Set<tla2sany.semantic.SymbolNode> told = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     final tlc2.value.impl.Value early(final tla2sany.semantic.SymbolNode n) {
+      if (!told.isEmpty() && told.contains(n)) return null;
       final tlc2.value.impl.Value v = steadies.get(n); if (v == null) return null; final int k = tlc2.value.impl.Again.values(); final Integer l = looked.get(n); if (l != null && l == k) return v;
       if (!still(n, v)) return null; looked.put(n, k); return v;
     }
@@ -253,6 +256,16 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
         }
         // sTLA+: only now all definitions have their values
         steadies.entrySet().removeIf(e -> !still(e.getKey(), e.getValue()));
+        for (final tla2sany.semantic.SymbolNode n : told) if (steadies.containsKey(n)) this.again(n);
+    }
+
+    /** sTLA+: one of `told` once more. If it fails now, it does so for everybody who asks for it. */
+    private void again(final tla2sany.semantic.SymbolNode n) {
+        try {
+            final ExprNode body = ((OpDefNode) n.getToolObject(toolId)).getBody(); final IValue v = opDefEvaluator.eval(body, Context.Empty, TLCState.Empty, CostModel.DO_NOT_RECORD);
+            if (stla.spec.Steady.same(body, v, symbolNodeValueLookupProvider, toolId)) { steadies.put(n, (tlc2.value.impl.Value) v); return; }
+        } catch (Assert.TLCRuntimeException | EvalException e) { }
+        steadies.remove(n);
     }
 
     private final Map<ModuleNode, Map<OpDefOrDeclNode, Object>> constantDefns = new HashMap<>();
@@ -310,7 +323,8 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
             try {
             	// sTLA+: as `evalConstantDefn`, with a look at the value before it is normalized: each use of the constant gets it like that
             	final IValue defVal = opDefEvaluator.eval(opDef.getBody(), Context.Empty, TLCState.Empty, CostModel.DO_NOT_RECORD);
-            	final boolean steady = !this.debugged && stla.spec.Steady.same(opDef.getBody(), defVal, symbolNodeValueLookupProvider, toolId);
+            	boolean steady = !this.debugged && stla.spec.Steady.same(opDef.getBody(), defVal, symbolNodeValueLookupProvider, toolId);
+            	if (steady) { final int k = stla.spec.Steady.tells(opDef.getBody(), symbolNodeValueLookupProvider, toolId); if (k == 1) { told.add(consts[i]); } steady = k < 2; }
             	defVal.deepNormalize();
             	opDef.setToolObject(toolId, defVal);
             	// https://github.com/tlaplus/tlaplus/issues/648
@@ -2108,11 +2122,12 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 
     /**
      * sTLA+: the same for the body of a definition. SANY has written down what stands in it (`Contents`), so nobody has to go through its nodes. A symbol that has a value and arguments is the only thing for which it matters where it stands: TLC doesn't look at its arguments then.
+     * For `_POSSIBLE` TLC goes through all definitions once more. All numbers and strings have their values by then, so nobody has to go to them again, except for one that is a whole body: what `C <- [M]D` puts in place of the C of a module stands there, and TLC loses it in this second round.
      */
     private final void processBody(final OpDefNode def, final Defns d) {
         final tla2sany.semantic.Contents c = def.contents(); if (c != null) { for (final SymbolNode s : c.symbols) if (s.getArity() != 0 && d.get(s.getName()) != null) { this.processConstants(def.getBody(), d); return; } } else { this.processConstants(def.getBody(), d); return; }
         for (final SymbolNode s : c.symbols) { final Object val = d.get(s.getName()); if (val != null) s.setToolObject(toolId, val); } for (final SymbolNode s : c.names) { final Object val = d.get(s.getName()); if (val != null) s.setToolObject(toolId, val); }
-        final SemanticNode[] plain = c.plain(); if (plain != null) { for (final SemanticNode e : plain) this.processConstants(e, d); c.value(toolId); }
+        final SemanticNode[] plain = c.plain(); if (plain != null) { for (final SemanticNode e : plain) this.processConstants(e, d); c.value(toolId); } else if (def.getBody() instanceof NumeralNode || def.getBody() instanceof StringNode) this.processConstants(def.getBody(), d);
         for (final SymbolNode o : c.operators) if (o.getKind() == UserDefinedOpKind && this.processedDefs.add((OpDefNode) o)) this.processBody((OpDefNode) o, d);
         for (final LetInNode l : c.lets) for (final OpDefNode e : l.getLets()) this.processBody(e, d);
     }

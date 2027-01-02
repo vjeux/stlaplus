@@ -92,6 +92,32 @@ public class LiveCheck implements ILiveCheck {
 	/* (non-Javadoc)
 	 * @see tlc2.tool.liveness.ILiveCheck#addNextState(tlc2.tool.TLCState, long, tlc2.util.SetOfStates)
 	 */
+	/** sTLA+: for `stla.spec.Exact`: what the formulas are asked about a state and its next states, without the graph. TLC lists and sorts values of these states for that. */
+	public void asks(final ITool tool, final TLCState s0, final SetOfStates nextStates) {
+		for (final ILiveChecker check : checker) {
+			final OrderOfSolution oos = check.getSolution();
+			final int alen = oos.getCheckAction().length;
+			final BitVector results = new BitVector(alen * nextStates.size());
+			for (int i = 0; i < nextStates.size(); i++) { oos.checkAction(tool, s0, nextStates.next(), results, alen * i); }
+			nextStates.resetNext();
+			oos.checkState(tool, s0);
+			if (!oos.hasTableau()) { continue; }
+			final Enumeration<TBGraphNode> nodes = oos.getTableau().elements();
+			while (nodes.hasMoreElements()) {
+				final TBGraphNode node = nodes.nextElement();
+				for (int i = 0; i < nextStates.size(); i++) { node.isConsistent(nextStates.next(), tool); }
+				nextStates.resetNext();
+			}
+		}
+	}
+	/** sTLA+: the same for an initial state. */
+	public void asks(final ITool tool, final TLCState state) {
+		for (final ILiveChecker check : checker) {
+			final OrderOfSolution oos = check.getSolution();
+			if (oos.hasTableau()) { for (int i = 0; i < oos.getTableau().getInitCnt(); i++) { oos.getTableau().getNode(i).isConsistent(state, tool); } }
+		}
+	}
+
 	public void addNextState(ITool tool, TLCState s0, long fp0, SetOfStates nextStates) throws IOException {
 		for (int i = 0; i < checker.length; i++) {
 			final ILiveChecker check = checker[i];

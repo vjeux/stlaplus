@@ -20,7 +20,9 @@ import util.UniqueString;
  *   has put into a function without a list; the S of a `Seq(S)`. TLC keeps that in its one object, and from the list on some errors do not come any more, see `QuietTool.own`. If it is the value of a name of the specification, it is no matter.
  * - An action has a LAMBDA or an operator of the specification as an argument. TLC keeps it in the context of the action, with an evaluator of its own that prints, and lists what it finds.
  *
- * What is left is the text of an error with a VIEW or SYMMETRY: if it shows a function in a state whose arguments are records, their fields can stand in another order there. How TLC writes them depends on all that it has compared before.
+ * Whether something is a value of a state is asked of all that stands there, and not of SANY's level, see `always`. Up to 1.57.0 the level decided, and for SANY the v of F(v) == ToString(v) is a constant: so F(f) was no text of a state, and a violated invariant could be missed.
+ *
+ * The text of an error with a VIEW or SYMMETRY can show such a function, too. How TLC writes it depends on all that it has compared before, so the states on the way to an error are made again with all of these questions, see `Exact`.
  */
 final class Unsorted {
   private final Tool tool; private final int id; private final boolean keyed; private final Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>()); private boolean found, shown, mixed; private QuietTool quiet;
@@ -140,7 +142,24 @@ final class Unsorted {
     asks |= domains(v);
     if (QuietTool.evaluates(v)) { found |= args[0] instanceof ExprNode && args[0].getLevel() == LevelConstants.ConstantLevel && open(args[0]); return; }
     mixed |= combines(v); int from = QuietTool.pure(v) ? QuietTool.method(v).equals("tlc2.module.TLC.Assert") ? 1 : args.length : 0;
-    for (int i = from; i < args.length; i++) shown |= args[i].getLevel() > LevelConstants.ConstantLevel;
+    for (int i = from; i < args.length; i++) shown |= !always(args[i], 40);
+  }
+  /**
+   * Whether an expression has the same value in every state, whoever asks for it. SANY's level doesn't say that: in F(v) == ToString(v) it is constant for v, in a module with CONSTANT c, too, although an instance can put a variable there, and for a definition it counts what stands in the module and not what the
+   * configuration puts in its place. So only what is written out counts here, numbers, strings and operators of them, and names for which TLC has a value or a definition like that. The name of an argument, of a bound or of a constant without a value is none of these.
+   */
+  private boolean always(SemanticNode e, int deep) {
+    if (e == null || deep == 0) return false;
+    switch (e.getKind()) {
+      case ASTConstants.NumeralKind: case ASTConstants.DecimalKind: case ASTConstants.StringKind: return true;
+      case ASTConstants.LabelKind: return always(((LabelNode) e).getBody(), deep - 1);
+      case ASTConstants.OpApplKind: {
+        OpApplNode a = (OpApplNode) e; SymbolNode n = a.getOperator(); if (a.getBdedQuantBounds() != null || a.getUnbdedQuantSymbols() != null) return false; for (ExprOrOpArgNode x : a.getArgs()) if (!always(x, deep - 1)) return false;
+        int op = BuiltInOPs.getOpCode(n.getName()); if (op != 0) return op < ToolGlobals.OPCODE_prime && op != ToolGlobals.OPCODE_enabled; Object v = tool.lookup(n, Context.Empty, false);
+        return v instanceof Value ? !(v instanceof LazyValue) && (!(v instanceof OpValue) || QuietTool.pure(v)) : v instanceof OpDefNode && a.getArgs().length == 0 && always(((OpDefNode) v).getBody(), deep - 1);
+      }
+      default: return false;
+    }
   }
   /** Whether an operator in Java can ask a record for its fields. Those of these modules don't: they take numbers, sets and sequences, and a record is none of them. */
   private static boolean domains(OpValue v) { if (!QuietTool.pure(v)) return true; String m = QuietTool.method(v); for (String k : new String[] {"Naturals.", "Integers.", "FiniteSets.", "Sequences."}) if (m.startsWith("tlc2.module." + k)) return false; return true; }

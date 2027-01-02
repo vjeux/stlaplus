@@ -28,13 +28,13 @@ public class Output {
 
   /** `ours`: a program that can count what its code does. */
   private static R run(List<String> command, String model, Path dir, boolean dump, boolean ours) throws Exception {
-    Path t = Files.createTempDirectory("output"), o = t.resolve("out"), d = t.resolve("d.dump"), n = t.resolve("count"); List<String> l = new ArrayList<>(command); if (ours && !dump) l.add(1, "-Dstla.compile.count=" + n);
+    Path t = Files.createTempDirectory("output"), o = t.resolve("out"), d = t.resolve("d.dump"), n = t.resolve("deopt"); List<String> l = new ArrayList<>(command); if (ours && !dump) l.add(1, "-Dstla.compile.deopt=" + n);
     if (dump) l.addAll(List.of("-dump", t.resolve("d").toString())); l.addAll(List.of("-workers", "" + WORKERS, "-fp", "1", "-seed", "1", "-noTE", "-metadir", t.resolve("m").toString(), model));
     try {
       Process p = new ProcessBuilder(l).directory(dir.toFile()).redirectErrorStream(true).redirectOutput(o.toFile()).start(); if (!p.waitFor(60, TimeUnit.SECONDS)) { p.destroyForcibly().waitFor(); return new R("late", -1, null, 0, null, ""); }
       StringBuilder b = new StringBuilder(); boolean deep = false; List<String> lines = Files.readAllLines(o, StandardCharsets.ISO_8859_1);
       for (String s : lines) { deep |= s.contains("StackOverflowError") || s.contains("stack overflow"); if (!s.isBlank() && !DROPPED.matcher(s).matches()) b.append(s.replaceAll(" at \\([0-9-]+ [0-9:]+\\)| at [0-9-]+ [0-9:]+", "").replaceAll("/tmp/[^ ]*/", "")).append('\n'); }
-      long code = 0; if (Files.exists(n)) for (String s : Files.readAllLines(n, StandardCharsets.ISO_8859_1)) if (s.startsWith("total: ")) code = Long.parseLong(s.split(" ")[1]);
+      long code = 0; if (Files.exists(n)) for (String s : Files.readAllLines(n, StandardCharsets.ISO_8859_1)) if (s.startsWith("deopts: ")) code = Long.parseLong(s.split(" ")[1]); // all that code did, in the store and one by one; `total` of `-Dstla.compile.count` has only the first
       String states = Files.exists(d) ? Files.readString(d, StandardCharsets.ISO_8859_1) : null; return new R(deep ? "deep" : WORKERS > 1 ? several(b.toString()) : b.toString(), p.exitValue(), states == null || WORKERS == 1 ? states : chance(b, dir, model) ? null : sorted(states), code, states, String.join("\n", lines));
     } finally { delete(t); }
   }

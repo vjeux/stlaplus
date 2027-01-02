@@ -15,8 +15,9 @@ import tlc2.util.Context;
  *   then.
  * - The set below comes in the same order each time, whether TLC has a list of it by then or not: functions, records, tuples and subsets of sets that are listed and sorted. If it is another filter, TLC works out the condition of that one again, too, so that one must have such a list itself, or TLC's.
  * - The members are listed and sorted with all of their parts, so it doesn't matter that they are the same objects.
+ * - All of that holds before the condition is worked out, and not only behind it, if something in it can tell whether somebody has sorted a constant already (`QuietTool.tells`): the condition itself can sort it, as in `ToString(D) = "..." /\\ D = D`, and then TLC finds other members the next time. Up to 1.59.0 it was only asked behind it.
  * While TLC works out the definitions, that is only known for now: a definition that has no value yet is worked out anew at each use, but as soon as it has one that is kept as it was written, `UNION {{3, 0}, 1..2}` say, the condition lists it,
- * and whoever goes through it afterwards finds the members in another order. So each time another definition has its value, all of this is looked at once more, and if it doesn't hold any longer, the list is gone (`holds`).
+ * and whoever goes through it afterwards finds the members in another order. And it is sorted from then on, where it was worked out as it is written before: so with something that can tell there is no list as long as TLC works out the definitions. So each time another definition has its value, all of this is looked at once more, and if it doesn't hold any longer, the list is gone (`holds`).
  * TLC's own list, `inVal` with `converted`, is made when TLC makes it and not before: that can be noticed.
  *
  * The design follows blood-tla (https://github.com/BeLazy167/blood-tla), Copyright (c) 2026 BeLazy167, MIT license, see spec/LICENSE-blood-tla: a filter keeps its plain value for the next use (`force_closure` and `list_filter` in src/eval.blood, `keep` in src/value.blood).
@@ -43,6 +44,11 @@ public final class Again {
     for (final Value x : v instanceof FcnRcdValue ? ((FcnRcdValue) v).values : Filled.parts(v)) constant(x, deep - 1);
   }
 
+  /** For a filter whose members may be kept; null if they may not be this time. */
+  static Again of(final SetPredValue f) {
+    if (!f.constant) return null; if (f.tells == 0) f.tells = (byte) (Foreign.any || !(f.tool instanceof FastTool) || stla.spec.Engine.tells((Tool) f.tool, f.pred) ? 2 : 1); if (f.tells == 1) return new Again();
+    if (!(f.tool instanceof FastTool) || !ready((Tool) f.tool)) return null; if (holds(f)) return new Again(); f.constant = false; return null;
+  }
   private final int warned = MP.warned; private Value[] list = new Value[16]; private int n, size;
   /** One more member. False if there are too many. */
   boolean add(final Value v) {

@@ -198,9 +198,10 @@ final class Compiler implements ToolGlobals {
   static final class Uses {
     final Map<SymbolNode, Integer> names = new LinkedHashMap<>(); boolean strange; /** Whether a function is made in it. */ boolean makes; /** Whether ENABLED is in it: there TLC works names out once more, and remembers what it finds then. */ boolean enables;
     /** In which states definitions are looked at that stand in no scope, all of them together: see `outer`. */ int others; /** Whether TLCGet is in it. */ boolean gets;
+    /** Whether it asks for the next state itself. A prime around that leads to a state that TLC doesn't have: SANY refuses x'', but it can't see it if the configuration puts a definition with a prime in place of one without. Then TLC fails for everything that keeps a state, such as a function, also if nobody asks that state for anything. So all of that is strange. */ boolean primes;
     boolean put(SymbolNode n, int at) { Integer o = names.get(n); if (o != null && (o | at) == o) return false; names.put(n, o == null ? at : o | at); return true; }
-    void add(Uses u, int at) { gets |= u.gets; strange |= u.strange; makes |= u.makes; enables |= u.enables; others |= in(at, u.others); for (Map.Entry<SymbolNode, Integer> x : u.names.entrySet()) put(x.getKey(), in(at, x.getValue())); }
-    boolean same(Uses u) { return gets == u.gets && strange == u.strange && makes == u.makes && enables == u.enables && others == u.others && names.equals(u.names); }
+    void add(Uses u, int at) { primes |= u.primes; gets |= u.gets; strange |= u.strange; makes |= u.makes; enables |= u.enables; others |= in(at, u.others); for (Map.Entry<SymbolNode, Integer> x : u.names.entrySet()) put(x.getKey(), in(at, x.getValue())); }
+    boolean same(Uses u) { return primes == u.primes && gets == u.gets && strange == u.strange && makes == u.makes && enables == u.enables && others == u.others && names.equals(u.names); }
   }
   /** Where something is looked at that stands in an expression which is looked at in `at`. */
   static int in(int at, int b) { return ((at & NOW) != 0 ? b : 0) | ((at & THEN) != 0 ? ((b & NOW) != 0 ? THEN : 0) | ((b & ~NOW) != 0 ? NONE : 0) : 0) | ((at & NONE) != 0 ? NONE : 0); }
@@ -247,7 +248,7 @@ final class Compiler implements ToolGlobals {
       default: u.strange = true;
     }
   }
-  private void argument(ExprOrOpArgNode a, int at, Uses u) { if (at == 0) return; if (a instanceof OpArgNode) name(((OpArgNode) a).getOp(), null, at, u); else { Uses n = new Uses(); look(a, NOW, n); u.add(n, at); } }
+  private void argument(ExprOrOpArgNode a, int at, Uses u) { if (at == 0) return; if (a instanceof OpArgNode) name(((OpArgNode) a).getOp(), null, at, u); else { Uses n = new Uses(); look(a, NOW, n); u.strange |= n.primes && (at & ~NOW) != 0; u.add(n, at); } }
   /**
    * Whether an operator that is passed on looks at one of its arguments in another state than the one that it is used in, as in `Apply(LAMBDA x : x', v)`. Whoever calls it only knows its name. Mostly none does, and then what it gets is looked at where it stands: so ENABLED, where nothing is known of the next state,
    * can ask for `Apply(Op, v)`. What each of them does is found with the assumption that none of the others does that; if all of them agree with it, it holds.
@@ -264,7 +265,7 @@ final class Compiler implements ToolGlobals {
     if (v instanceof LazyValue || args == null && v instanceof OpDefNode && !passes((OpDefNode) v) || !(v instanceof Value || v instanceof OpDefNode || v instanceof OpDeclNode || v instanceof FormalParamNode)) { u.strange = true; return 0; } // or the name of a theorem, whose formula nobody has looked at
     if (v instanceof OpDefNode) {
       OpDefNode d = (OpDefNode) v; int op = BuiltInOPs.getOpCode(d.getName()); if (op != 0) return op;
-      Uses b = body(d.getBody()); u.gets |= b.gets; u.strange |= b.strange; u.makes |= b.makes; u.enables |= b.enables; u.others |= in(at, b.others); FormalParamNode[] p = d.getParams();
+      Uses b = body(d.getBody()); u.gets |= b.gets; u.primes |= b.primes; u.strange |= b.strange || b.primes && (at & ~NOW) != 0; u.makes |= b.makes; u.enables |= b.enables; u.others |= in(at, b.others); FormalParamNode[] p = d.getParams();
       for (Map.Entry<SymbolNode, Integer> x : new ArrayList<>(b.names.entrySet())) { int i = 0; while (i < p.length && p[i] != x.getKey()) i++; if (i == p.length) u.put(x.getKey(), in(at, x.getValue())); else if (args != null) argument(args[i], in(at, x.getValue()), u); }
       return 0;
     }
@@ -278,9 +279,9 @@ final class Compiler implements ToolGlobals {
   private void look(OpApplNode a, int at, Uses u) {
     ExprOrOpArgNode[] args = a.getArgs(); int op = BuiltInOPs.getOpCode(a.getOperator().getName()); if (op == 0) { op = name(a.getOperator(), args, at, u); if (op == 0) return; }
     switch (op) {
-      case OPCODE_prime: look(args[0], in(at, THEN), u); return;
-      case OPCODE_unchanged: look(args[0], in(at, NOW | THEN), u); return;
-      case OPCODE_sa: case OPCODE_aa: look(args[0], at, u); look(args[1], in(at, NOW | THEN), u); return;
+      case OPCODE_prime: argument(args[0], in(at, THEN), u); u.primes = true; return;
+      case OPCODE_unchanged: argument(args[0], in(at, NOW | THEN), u); u.primes = true; return;
+      case OPCODE_sa: case OPCODE_aa: look(args[0], at, u); argument(args[1], in(at, NOW | THEN), u); u.primes = true; return;
       case OPCODE_enabled: { u.enables = true; Uses n = new Uses(); look(args[0], NOW, n); u.gets |= n.gets; u.strange |= n.strange; u.makes |= n.makes; u.others |= tried(at, n.others); for (Map.Entry<SymbolNode, Integer> x : n.names.entrySet()) u.put(x.getKey(), tried(at, x.getValue())); return; }
       case OPCODE_exc: {
         look(args[0], at, u);
@@ -342,7 +343,7 @@ final class Compiler implements ToolGlobals {
   private boolean makes(Lazy z) { if (z.makes == 0) z.makes = (byte) (makes(z.expr, z.scope) ? 1 : 2); return z.makes == 1; }
   Needs needs(Lazy z) { return z.needs != null ? z.needs : (z.needs = needs(uses(z.expr), z.scope)); }
   /** Whether all that something reads is known. */
-  boolean fixed(SemanticNode e, Scope c, V[] s0, V[] s1) { return fixed(uses(e), c, s0, s1, NOW); }
+  boolean fixed(SemanticNode e, Scope c, V[] s0, V[] s1) { Uses u = uses(e); if (s1 == null && u.primes) throw ask("a prime where there is no next state", true); return fixed(u, c, s0, s1, NOW); }
   private boolean fixed(Uses u, Scope c, V[] s0, V[] s1, int at) {
     if (u.strange) throw ask("something that TLC has to do", true);
     for (Map.Entry<SymbolNode, Integer> x : u.names.entrySet()) {
@@ -3535,8 +3536,10 @@ final class Compiler implements ToolGlobals {
     for (int i = 0; i < p.length; i++) for (int j = 0; j < (split[i] ? 1 : p[i].length); j++) code.need(member(l[k++], f.doms[i]), "an argument outside of the domain");
     Scope c = bind(f, inside(f), a); return f.self == null ? eval(f.expr.getArgs()[0], c, f.s0, f.s1) : again(f.expr, () -> eval(f.expr.getArgs()[0], c, f.s0, f.s1));
   }
-  V domain(V f0) {
-    V f = opened(f0); if (f instanceof V.Lam) { boolean odd = arguments((V.Lam) f) > 1, never = odd; for (V d : ((V.Lam) f).doms) { odd |= reduced(d) != 1; never |= reduced(d) == 0; } if (never && Run.STRICT) throw new IllegalStateException("a function that TLC keeps as it was written, where nobody expects one"); if (odd) throw ask(UNSURE, true); }
+  V domain(V f0) { return domain(f0, false); }
+  /** `may`: a function without a list can come here, and TLC does it then. Everywhere else it has one by now, and for tests it is a mistake if it hasn't. */
+  private V domain(V f0, boolean may) {
+    V f = opened(f0); if (f instanceof V.Lam) { boolean odd = arguments((V.Lam) f) > 1, never = odd; for (V d : ((V.Lam) f).doms) { odd |= reduced(d) != 1; never |= reduced(d) == 0; } if (never && !may && Run.STRICT) throw new IllegalStateException("a function that TLC keeps as it was written, where nobody expects one"); if (odd) throw ask(UNSURE, true); }
     if (f instanceof V.Seq) return new V.Range(code.constant(1), seq(f).len); if (f instanceof V.Lam) return domain((V.Lam) f);
     if (f instanceof V.Any && Terms.READS) { int w = ((V.Any) f).r; code.need(code.function(w), "something that TLC has to do"); int d = code.read(w, code.constant(0), 2); if (code.known(d) == null) code.domains.put(d, w); return new V.Any(d); }
     if (f instanceof V.Any) return made("domain", Questions.ANY, v -> v[0] instanceof FunctionValue ? ((FunctionValue) v[0]).getDomain() : null, f);
@@ -3668,7 +3671,7 @@ final class Compiler implements ToolGlobals {
     if (QuietTool.writes(m)) { V t = text((MethodValue) m, e, c, s0, s1); if (t != null) return t; }
     if (!QuietTool.pure(m) || QuietTool.made(m)) throw ask("the method " + QuietTool.method(m), true);
     boolean end = intoForm; intoForm = false; ExprOrOpArgNode[] args = e.getArgs(); boolean ops = false; for (ExprOrOpArgNode x : args) ops |= x instanceof OpArgNode;
-    if (!(m instanceof MethodValue)) { if (!QuietTool.evaluates(m) || args.length != 1) throw ask("an operator in Java"); }
+    if (!(m instanceof MethodValue)) { if (!QuietTool.evaluates(m) || args.length != 1) throw ask("an operator in Java"); if (fixed(args[0])) throw ask("TLCEval of something that is a constant by its text"); }
     {
       V t = tried(e, c, s0, s1); if (t != null) return t;
       V[] a = new V[args.length]; for (int i = 0; i < a.length; i++) if (!(args[i] instanceof OpArgNode)) a[i] = eval(args[i], c, s0, s1);
@@ -3680,6 +3683,10 @@ final class Compiler implements ToolGlobals {
       intoForm = end; return method((MethodValue) m, a, want);
     }
   }
+  /**
+   * Whether TLC works out the argument of TLCEval without a state, although it depends on one. TLC goes by the text there, see `QuietTool.text`, but the configuration can have put another definition in place of one that is used in it: `CONSTANT Shown <- Really` with `Shown == 0` and `Really == n`. Then TLC fails, because nobody has a value for `n`.
+   */
+  private boolean fixed(ExprOrOpArgNode e) { if (!QuietTool.text(e)) return false; Uses u = uses(e); if (u.strange || u.gets) return true; for (SymbolNode n : u.names.keySet()) if (n.getKind() == ASTConstants.VariableDeclKind) return true; return false; }
   /** What TLCEval makes of a value: a set gets a list of its members, also an interval, and a tuple or a record becomes a function. They are printed alike, but some errors tell what kind of value it is. */
   static Value evaluated(Value v) { if (Shape.long_(v)) throw ask("a long interval"); return v instanceof IntervalValue ? v.toSetEnum() : v instanceof TupleValue || v instanceof RecordValue ? v.toFcnRcd() : v; }
   private V evaluated(V v, OpValue m) {
@@ -3695,7 +3702,7 @@ final class Compiler implements ToolGlobals {
     switch (name.substring(i + 1)) {
       case "SelectSeq": { Bound b = row(a[0]); int x = code.cell(code.constant(Questions.NIL)); go(b, false, (in, v) -> code.when(in, () -> code.when(bool(applied(args[1], c, s0, s1, v)), () -> code.set(x, code.pair(code.get(x), box(v)))))); return new V.Any(q.tuple(code, code.get(x))); }
       case "foldSet": return fold(members(a[2]), false, a[1], (v, x) -> applied(args[0], c, s0, s1, v, x));
-      case "foldFunction": case "foldSeq": return fold(members(domain(a[2])), false, a[1], (v, x) -> applied(args[0], c, s0, s1, at(a[2], v), x));
+      case "foldFunction": case "foldSeq": return fold(members(domain(a[2], true)), false, a[1], (v, x) -> applied(args[0], c, s0, s1, at(a[2], v), x));
       case "foldFunctionOnSet": return fold(members(a[3]), false, a[1], (v, x) -> applied(args[0], c, s0, s1, at(a[2], v), x));
       case "foldLeft": return fold(row(a[2]), false, a[1], (v, x) -> applied(args[0], c, s0, s1, x, v));
       case "foldRight": return fold(row(a[1]), true, a[2], (v, x) -> applied(args[0], c, s0, s1, v, x));

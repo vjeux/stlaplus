@@ -8,11 +8,12 @@ import java.nio.charset.StandardCharsets; import java.nio.file.*; import java.ut
  * it can depend on the timing how such a run ends. So where the two are different, TLC goes on three times more, and one of these ends is good, too.
  * Some ask definitions with loops for strings and records. They go on with a specification whose constants make other strings first, and an invariant works the same out in another way. That is for TLC's evaluator, so they go on without the compiler, whose code would not ask for a kept answer.
  * In the models with sets, the trace depends on whether TLC had a state on its disk: one that waited at the checkpoint was there, one that was found later wasn't. Here each later one counted as such a state, too, if the page that is written was empty at the checkpoint. That is rarely so at a random moment, so in most of these models TLC ends the first run itself, at the first state of a level, and `-checkpoint` has it write one then: the page is empty there.
+ * In those with members a whole graph has such a set, `[k : A] \cup [k : B]` with a member on both sides. From the checkpoint it comes back as a list, and a state that TLC makes afterwards has it as it was written again. With a VIEW that leaves it out, no fingerprint lists it. `q' \in s` goes through what is there: each member gives a state, so the number of generated states says how often a member was met. With a VIEW it depends on the first state with this view, and with several workers that's another one each time: so there is only one.
  * `java -Djobs=16 -cp CLASSES tests/spec/Recovered.java ...`; `Points` has to be among the classes. `-Dkinds=symmetry,view` leaves only the kinds that begin with one of these. `-Dwriter=CLASSES`: these write the checkpoints, for a version with a mistake that would not get that far.
  */
 public class Recovered {
   record Model(String kind, String text, String config, int at, int workers, boolean code) { /** TLC ends the first run itself, at an invariant that only this run has. */ boolean stops() { return at < 0; } }
-  static final List<String> KINDS = Stream.of("fine", "fine", "invariant", "deadlock", "fails", "step", "symmetry", "symmetry, invariant", "view", "view, invariant", "eventually", "eventually, violated", "again and again", "again and again, violated", "strings", "sets, step", "sets, invariant", "sets, fails", "sets, fails", "sets, fails", "sets, fails").filter(k -> Arrays.stream(System.getProperty("kinds", "").split(",")).anyMatch(k::startsWith)).toList();
+  static final List<String> KINDS = Stream.of("fine", "fine", "invariant", "deadlock", "fails", "step", "symmetry", "symmetry, invariant", "view", "view, invariant", "eventually", "eventually, violated", "again and again", "again and again, violated", "strings", "sets, step", "sets, invariant", "sets, fails", "sets, fails", "sets, fails", "sets, fails", "members", "members, view", "members, a view of them", "members, invariant").filter(k -> Arrays.stream(System.getProperty("kinds", "").split(",")).anyMatch(k::startsWith)).toList();
   /** A counter that goes up in steps of 1 and of another number, and so always gets to its end; or it can go back before that, again and again. */
   static Model temporal(String kind, Random r) {
     int n = 3000 + r.nextInt(12000), a = 2 + r.nextInt(30), bad = n / 3 + r.nextInt(n / 2), back = r.nextInt(bad); boolean violated = kind.endsWith("violated"), again = kind.startsWith("again");
@@ -35,7 +36,7 @@ public class Recovered {
   private static final String EARLY = "Early == <<>>\nASSUME Len(Early) = 0\n", LATE = "Early == <<\"new1\", \"e7\", F(\"new2\", 1), F(\"d\", 1), G([n |-> 1, of |-> \"new3\"]), \"b1\", F(\"a5\", 2)>>\nASSUME Len(Early) = 7\n";
   static Model model(long seed) {
     Random r = new Random(seed * 7919 + 3); String kind = KINDS.get((int) (seed % KINDS.size())); if (kind.startsWith("eventually") || kind.startsWith("again")) return temporal(kind, r); if (kind.startsWith("sets")) return sets(kind, r);
-    boolean symmetry = kind.startsWith("symmetry"), view = kind.startsWith("view"), strings = kind.equals("strings"); int workers = r.nextInt(3) == 0 ? 4 : 1; List<Integer> order; int n; long[][] m;
+    boolean members = kind.startsWith("members"), symmetry = kind.startsWith("symmetry"), view = kind.startsWith("view"), strings = kind.equals("strings"); int workers = r.nextInt(3) == 0 && !(members && kind.contains("view")) ? 4 : 1; List<Integer> order; int n; long[][] m;
     // With a VIEW of x, only the first state with this x is there. With one worker it is always the same one, and then y can say where it leads to.
     int more = view && workers == 1 ? 1 : 0;
     do {
@@ -52,6 +53,13 @@ public class Recovered {
       define = "At == <<\"a5\", \"b1\", \"c9\", \"d\", \"e7\">>\nW == {At[i] : i \\in 1..5}\nF(e, k) == {z \\in W : \\E i \\in 1..5 : At[i] = z /\\ (i + k) % 3 # 0 /\\ z # e}\nG(q) == [i \\in 0..1 |-> IF \\E j \\in 0..2 : At[1 + ((i + j + q.n) % 5)] = q.of THEN q.of ELSE \"none\"]\nBoth(e, k) == <<e, k, F(e, k), G([of |-> e, n |-> k]), G([n |-> k + 1, of |-> e])>>\n" + EARLY
         + "Right == (\\A i \\in 1..5 : (At[i] \\in out[3]) = ((i + out[2]) % 3 # 0 /\\ At[i] # out[1])) /\\ out[4][0] = (IF out[1] \\in {At[1 + ((j + out[2]) % 5)] : j \\in 0..2} THEN out[1] ELSE \"none\") /\\ out[5][0] = out[4][1]\n";
       names = "x, s, out"; extend = ", Sequences"; init += " /\\ s = At[1] /\\ out = Both(At[1], 0)"; next += " /\\ s' = At[1 + (x % 5)] /\\ out' = Both(s, x % 4)"; config += "INVARIANT Right\n";
+    }
+    if (members) {
+      String k = "x % " + (2 + r.nextInt(4)), one = "[k : {" + k + ", 1}]", two = "[k : {1, " + r.nextInt(3) + "}]", all = switch (r.nextInt(4)) { case 0 -> "UNION {" + one + ", " + two + "}"; case 1 -> "(" + two + " \\cup " + one + ") \\cup [k : {" + k + "}]"; default -> one + " \\cup " + two; }; boolean part = kind.endsWith("them"); // in most models only a few states have such a set, and the code does the others
+      if (r.nextInt(3) > 0) all = "(IF x % " + (7 + r.nextInt(20)) + " = 3 THEN " + all + " ELSE {[k |-> x % " + (2 + r.nextInt(3)) + "], [k |-> 1]})";
+      define = "View == " + (part ? "<<x, \\E e \\in s : e.k = 2>>" : "x") + "\nSmall == " + (r.nextBoolean() ? "s = s" : "TRUE") + "\n"; names = "x, s, q"; init += " /\\ s = {} /\\ q = 0"; next += " /\\ s' = " + (r.nextInt(3) == 0 ? "(IF x % 7 = 0 THEN {} ELSE s \\cup " + all + ")" : all) + " /\\ " + (r.nextBoolean() ? "(q' = 0 \\/ q' \\in s)" : "(\\E e \\in s : q' = e.k \\/ q' = 9) \\/ q' = 0") + " /\\ (q = 0 \\/ x % 2 = 0 \\/ q # 2)"; config += "INVARIANT Small\n" + (kind.contains("view") ? "VIEW View\n" : "");
+      // The last condition binds to all ways to give q a value.
+      next = next.replace(" /\\ (\\E e", " /\\ ((\\E e").replace("\\/ q' = 0 /\\ (q = 0", "\\/ q' = 0) /\\ (q = 0");
     }
     if (view) { define = "View == x\n"; names = "x, y"; init += " /\\ y = 0"; next += " /\\ y' = (y + 1) % 5"; config += "VIEW View\n"; }
     return new Model(kind, "---- MODULE Rec ----\nEXTENDS Integers, TLC" + extend + "\nVARIABLES " + names + "\n" + define + "Init == " + init + "\nNext == " + next + "\nSpec == Init /\\ [][Next]_<<" + names + ">>\nInv == " + inv + "\nStep == " + step + "\n====\n", config, Math.max(20, (int) (at * (0.15 + 0.8 * r.nextDouble()))), workers, r.nextBoolean());

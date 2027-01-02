@@ -60,8 +60,12 @@ public final class Answers {
     final int k = Math.max(SHORT, Math.min(LONGEST, 2 * this.luck[at + 1])); this.luck[at] = this.luck[at + 1] = k; this.luck[at + 2] = 0;
   }
 
-  /** Those of this thread. Null for one that neither began the run nor is one of TLC's workers. */
+  /**
+   * Those of this thread. Null for one that neither began the run nor is one of TLC's workers.
+   * Null without a state as well. That's so for a prime of a prime, which only the configuration can make: there TLC fails for each function, because it keeps a copy of the state in it. Whoever got an answer from before wouldn't come to that.
+   */
   @Apart private static Answers mine(final Tool t, final Moment m) {
+    if (m.s0 == null) return null;
     final Thread h = Thread.currentThread(); Answers x; if (h instanceof IdThread) { final IdThread w = (IdThread) h; x = (Answers) w.answers; if (x == null) w.answers = x = made(h); } else { x = t.answers; if (x == null) t.answers = x = made(h); else if (x.of != h) return null; }
     m.answers = x; return x;
   }

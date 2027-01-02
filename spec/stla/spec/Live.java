@@ -504,9 +504,14 @@ public final class Live implements ILiveCheck {
       case Parts.NOT: return !say(x.of[0], t, s, y, one, two);
       case Parts.AND: for (Parts z : x.of) if (!say(z, t, s, y, one, two)) return false; return true;
       case Parts.OR: for (Parts z : x.of) if (say(z, t, s, y, one, two)) return true; return false;
-      default: { byte[] l = x.kind == Parts.STEP ? two : one; if (x.loud) return loud(x, t, s, y, l); if (l[x.number] == 0) l[x.number] = (byte) (x.node.eval(t, s, y) ? 2 : 1); return l[x.number] == 2; }
+      default: { byte[] l = x.kind == Parts.STEP ? two : one; if (x.loud) return loud(x, t, s, y, l); if (l[x.number] == 0) l[x.number] = (byte) (x.node.eval(t, s, y) ? 2 : 1); else if (Run.MACHINE == 2) again(x, t, s, y, l[x.number] == 2); return l[x.number] == 2; }
     }
   }
+  /** For tests, with `-Dstla.compile.machine=2`: TLC asks this part again here, and has to get the same answer. If it can be another one, this graph isn't TLC's, and a rule is missing in `Keys.tells`. */
+  private static void again(Parts x, ITool t, TLCState s, TLCState y, boolean r) { int o = Hush.mute(); try { if (x.node.eval(t, s, y) != r) throw new IllegalStateException("a part of a temporal property was " + r + ", and isn't any more: " + x.node + "\nfor " + s + (x.kind == Parts.STEP ? "\nand " + y : "")); } finally { Hush.back(o); } twice++; }
+  /** How many answers were compared that way; a run in which none was proves nothing. */ static long twice;
+  /** The same for the fingerprints of the next states: TLC takes them once more behind all questions. */
+  private void again(SetOfStates next, int n, int[] in) { for (int i = 0; i < n; i++) { TLCState y = next.next(); if (numbers.find(y.fingerPrint()) != list[in[i]]) throw new IllegalStateException("a state has another fingerprint behind the questions of the temporal properties:\n" + y); twice++; } next.resetNext(); }
   /** The same for one that can print: what it has printed for these states comes once more. `printed`: by the list with the answers, and by its number. All of this only counts for one state, see `hush`. */
   private static boolean loud(Parts x, ITool t, TLCState s, TLCState y, byte[] l) {
     String[][] p = printed.get().computeIfAbsent(l, k -> new String[l.length][]); int n = x.number; if (l[n] != 0) { Hush.again(p[n]); return l[n] == 2; }
@@ -548,7 +553,7 @@ public final class Live implements ILiveCheck {
       }
       if (x.watched && !reach(x, me)) { Hush.back(old); if (loud) { print = false; Hush.release(before, false); } alone(); tlc.addNextState(t, s, fp, next); return; }
     } } finally { if (possible) Hush.back(old); if (print) Hush.release(before, true); }
-    said(); for (int i = 0; i < n; i++) know(list[i]);
+    if (Run.MACHINE == 2) again(next, n, in); said(); for (int i = 0; i < n; i++) know(list[i]);
     sure = count; done = me + 1;
   }
 
@@ -596,12 +601,29 @@ public final class Live implements ILiveCheck {
     for (Alike a : alike) if (!a.add(me, n, source, count)) { for (Alike b : alike) b.undo(); stopped = true; return false; }
     if (places > this.places * 16) this.places++; done = me + 1; return true;
   }
+  /**
+   * Whether nothing fails. With a VIEW or a SYMMETRY, TLC may not have sorted what is in a state, and whoever asks the formulas about it does that. TLC asks them, too, but in another order: if one fails, it has sorted less than we have, and a trace or a text shows that. So copies are asked first, and TLC's own states only if all of them have an answer. Then TLC would have
+   * asked all of that as well. A state in which everything is sorted needs no copy, and one that can't be copied is asked itself.
+   */
+  private boolean tried(ITool t, TLCState s, SetOfStates next) {
+    boolean loose = Exact.loose(s); for (int i = next.size(); i > 0; i--) loose |= Exact.loose(next.next()); next.resetNext(); if (!loose) return true;
+    try { TLCState c = Exact.apart(s); byte[] one = about(t, c).one; for (int i = next.size(); i > 0; i--) { TLCState y = Exact.apart(next.next()); nodes(t, y); steps(t, c, y, one); } return true; } catch (RuntimeException | StackOverflowError e) { return false; } finally { next.resetNext(); }
+  }
   /** The same with TLC's own objects. */
   private boolean alike(ITool t, TLCState s, int me, SetOfStates next) {
     int old = Hush.stop(); try {
+      if (!tried(t, s, next)) { Hush.failed(); return false; }
       Alike.Near n = about(t, s); for (int i = next.size(); i > 0; i--) if (!step(t, s, next.next(), n)) { next.resetNext(); return false; } next.resetNext();
-      return add(me, n, source(t, w -> (TLCState) w), next.capacity());
-    } catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { Hush.failed(); next.resetNext(); return false; } finally { Hush.back(old); } // TLC finds the error again
+      if (!add(me, n, source(t, w -> (TLCState) w), next.capacity())) return false; if (Run.MACHINE == 2) again(t, s, n); return true;
+    } catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { if (Run.MACHINE == 2 && e instanceof IllegalStateException) throw e; Hush.failed(); next.resetNext(); return false; } finally { Hush.back(old); } // TLC finds the error again
+  }
+  /** Whether the same was said under both of these numbers. */
+  private boolean told(int a, int b) { for (int i = 0; i < stepTests.size(); i++) if (steps.get(a, i, 1) != steps.get(b, i, 1)) return false; return true; }
+  /** For tests, like the other two: once all questions are there, each of them gives the same again, and each next state has the same fingerprint. */
+  private void again(ITool t, TLCState s, Alike.Near n) {
+    Alike.Near m = about(t, s); if (!Arrays.equals(m.state, n.state) || !Arrays.equals(m.nodes, n.nodes) || !told(m.self, n.self)) throw new IllegalStateException("a part of a temporal property has another answer now for the state\n" + s);
+    for (int i = 0; i < n.n; i++) { TLCState y = (TLCState) n.who[i]; if (!Arrays.equals(nodes(t, y), n.next[i]) || !told(tell(steps(t, s, y, n.one)), n.step[i])) throw new IllegalStateException("a part of a temporal property has another answer now for the step from\n" + s + "\nto\n" + y); if ((states != null ? states.number(y) : numbers.find(y.fingerPrint())) != n.to[i]) throw new IllegalStateException("a state has another fingerprint behind the questions of the temporal properties:\n" + y); twice += 3; }
+    twice++;
   }
   /** What TLC says about other states that it has at hand, for the present state. It makes their next states for that. */
   Alike.Source source(ITool t, java.util.function.Function<Object, TLCState> state) {
@@ -624,6 +646,9 @@ public final class Live implements ILiveCheck {
   private boolean step(ITool t, TLCState s, TLCState y, Alike.Near n) { States o = states; int k = o != null ? o.number(y) : numbers.find(y.fingerPrint()); if (k < 0) return false; n.add(k, y, nodes(t, y), tell(steps(t, s, y, n.one))); return true; }
 
   // ---------------------------------------------------------------- to TLC
+
+  /** For `Exact`: what TLC asks the formulas about a state and its next states, see `LiveCheck.asks`; and about an initial state. */
+  static void asks(tlc2.tool.liveness.ILiveCheck l, ITool t, TLCState s, SetOfStates next) { LiveCheck c = l instanceof Live ? ((Live) l).tlc : l instanceof LiveCheck ? (LiveCheck) l : null; if (c == null) return; if (next == null) c.asks(t, s); else c.asks(t, s, next); }
 
   /** TLC's own graph gets all states that are done, in the order and with the edges in the order that it would have. */
   private void give() throws IOException {
