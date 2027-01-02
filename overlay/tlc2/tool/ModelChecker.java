@@ -311,7 +311,7 @@ public class ModelChecker extends AbstractChecker
 					// to rewrite the trace file but to reconstruct actual states referenced by
 					// their fingerprints in the trace.
 					this.doNext(cTool, this.predErrState, this.checkLiveness ? new SetOfStates() : null,
-							new Worker(4223, this, tool, this.metadir, tool.getRootName()));
+							new Worker(Worker.AGAIN, this, tool, this.metadir, tool.getRootName()));
                 } catch (FingerprintException e)
                 {
 					result = MP.printError(EC.TLC_FINGERPRINT_EXCEPTION, new String[] {

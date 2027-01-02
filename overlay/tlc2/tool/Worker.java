@@ -59,6 +59,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 	private final BufferedRandomAccessFile raf;
 	private final boolean checkDeadlock;
 	private final stla.spec.Run compiled;
+	/** sTLA+: the number of the worker that goes over an error once more, to find the places of the call. */ static final int AGAIN = 4223;
 	/** sTLA+: with several workers, whoever fails waits for the others; and when this one has begun with its state. */
 	private final stla.spec.Turns turns;
 	private long onset, generated;
@@ -85,8 +86,9 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		this.allStateWriter = this.tlc.allStateWriter;
 		this.live = this.tlc.liveCheck instanceof stla.spec.Live ? (stla.spec.Live) this.tlc.liveCheck : null;
 		// Without temporal properties and a dump of the states, only tests that can be compiled look at a next state.
-		this.compiled = stla.spec.Run.of(this.tool, this.allStateWriter, this, !this.checkLiveness && stla.spec.Run.silent(this.allStateWriter), this.tlc.liveCheck, this.squeue);
-		this.turns = stla.spec.Turns.of(this.squeue, this.tool);
+		// The one that `ModelChecker` makes to go over an error once more never searches, so it gets no code. Making some could fail: `TLCModelValue` may have made a model value meanwhile that no permutation knows.
+		this.compiled = id == AGAIN ? null : stla.spec.Run.of(this.tool, this.allStateWriter, this, !this.checkLiveness && stla.spec.Run.silent(this.allStateWriter), this.tlc.liveCheck, this.squeue);
+		this.turns = id == AGAIN ? null : stla.spec.Turns.of(this.squeue, this.tool);
 		if (this.turns != null && this.checkLiveness) { this.turns.of(this.tlc.liveCheck); }
 		this.outDegree = new FixedSizedBucketStatistics(this.getName(), 32); // maximum outdegree of 32 appears sufficient for now.
 		this.setName("TLCWorkerThread-" + String.format("%03d", id));

@@ -269,7 +269,7 @@ public abstract class Tool
   private static Context base(final Context c) { return c.isOpen() ? c.seen() : c.shut(); }
   private final Context call(final OpDefNode d, final OpApplNode e, final Context c, final Moment m) {
     final int[] first = Calls.first(this, d); if (this.loud) return this.loudly(d, first, e, c, m); final ExprOrOpArgNode[] args = e.args(); final FormalParamNode[] formals = d.getParams(); final boolean open = c.isOpen(); Context c1 = base(c);
-    for (int i = 0; i < args.length; i++) { final int h = first[i]; Object v = null; if (h != Calls.LATER) v = this.part(args[i], c, h == Calls.LISTLESS ? m.lazy() : m); if (v == null) v = Calls.given(this, Expr.of(args[i]), c, m); c1 = open ? c1.with(formals[i], v) : c1.arg(formals[i], v); }
+    for (int i = 0; i < args.length; i++) { final int h = first[i]; Object v = null; if (h != Calls.LATER) v = this.ready(Expr.of(args[i]), this.part(args[i], c, h == Calls.LISTLESS ? m.lazy() : m), c, m); if (v == null) v = Calls.given(this, Expr.of(args[i]), c, m); c1 = open ? c1.with(formals[i], v) : c1.arg(formals[i], v); }
     return c1;
   }
   /** sTLA+: the same where somebody could notice that an argument is worked out once more. TLC does that if the value is asked for in ENABLED later: by a function that it keeps as it was written, and that has these names. So each one is there as in TLC. */
@@ -599,7 +599,7 @@ public abstract class Tool
   @Apart private final Value call(final Expr e, final Context c, final Moment m) {
     final Calls.Site s = (Calls.Site) e.known; if (!this.once(c, m)) return this.appl((OpApplNode) e.node, c, m); this.tick();
     final Expr[] l = s.args; if (l.length == 0) return this.go(s.body, base(c), m); if (this.loud) return this.go(s.body, this.call(s.d, (OpApplNode) e.node, c, m), m);
-    if (c.isOpen()) { final Context seen = c.seen(); Context c1 = seen; for (int i = 0; i < l.length; i++) { final Value v = this.first(l[i], s.first[i], c, m); c1 = v != null ? c1.with(s.formals[i], v) : c1.with(s.formals[i], Calls.given(this, l[i], c, m)); } return s.asked != 0 ? Answers.within(this, s, c1, seen, m) : this.go(s.body, c1, m); } // in an instance, the body also sees what that has put in place of constants and variables
+    if (c.isOpen()) { final Context seen = c.seen(); Context c1 = seen; for (int i = 0; i < l.length; i++) c1 = c1.with(s.formals[i], this.argument(l[i], s.first[i], c, m)); return s.asked != 0 ? Answers.within(this, s, c1, seen, m) : this.go(s.body, c1, m); } // in an instance, the body also sees what that has put in place of constants and variables
     Context c1 = this.first(s.formals[0], l[0], s.first[0], c, m); for (int i = 1; i < l.length; i++) c1 = this.next(c1, s.formals[i], l[i], s.first[i], c, m); return this.go(s.body, c1, m);
   }
   /** sTLA+: an operator in Java, see `Forms.METHOD`: what `OpValue.eval` does. An operator that is an argument looks for its names in this chain. */
@@ -611,7 +611,7 @@ public abstract class Tool
     if (this.loud || !this.once(c, m)) return this.appl((OpApplNode) e.node, c, m); final Calls.Site s = (Calls.Site) e.known; this.tick(); return this.go(s.body, this.with(c, s.formals, s.args, s.first, c, m), m);
   }
   private final Context with(Context c1, final FormalParamNode[] p, final Expr[] l, final int[] first, final Context c, final Moment m) {
-    for (int i = 0; i < l.length; i++) { final Value v = this.first(l[i], first[i], c, m); c1 = v != null ? c1.with(p[i], v) : c1.with(p[i], Calls.given(this, l[i], c, m)); } return c1;
+    for (int i = 0; i < l.length; i++) c1 = c1.with(p[i], this.argument(l[i], first[i], c, m)); return c1;
   }
   /** sTLA+: F(x) for an operator F that the definition gets, see `Forms.OPERATOR`. If that is a LAMBDA or an operator of a LET, its body sees all names that there are here, as in TLC; a definition of a module only what each call of it sees. */
   @Apart private final Value operator(final Expr e, final Context c, final Moment m) {
@@ -634,7 +634,7 @@ public abstract class Tool
     switch (a.way) {
       case 0: return null; case Forms.SUM: { final long n = Operators.sum(this, a, c); return n == Operators.NONE ? null : IntValue.gen((int) n); }
       case Forms.TEST: case Forms.CHAIN: { final int is = this.holds(a, c); return is < 0 ? null : (is & 1) != 0 ? BoolValue.ValTrue : BoolValue.ValFalse; }
-      case Forms.ROW: { final int k = a.form; return k == Forms.TUPLE || k == Forms.RECORD ? this.row(a, k, c, m) : null; } default: return this.there(a, c);
+      case Forms.ROW: { final int k = a.form; if (k != Forms.TUPLE && k != Forms.RECORD) return null; final Value v = this.row(a, k, c, m); return v == null || LazyValue.keeps(m.s1, v) ? v : null; } default: return this.there(a, c);
     }
   }
   @Apart private final Value row(final Expr a, final int k, final Context c, final Moment m) {
@@ -663,9 +663,14 @@ public abstract class Tool
    * sTLA+: the value of an argument that is there or is asked for first anyway; null if somebody has to work it out later. What comes out of an expression is never put off itself, and no operator: only a method of a user's class could give that, and then the specification is `loud`. So nobody has to look at the value, which can lie anywhere in the memory.
    */
   @Here private final Value first(final Expr a, final int h, final Context c, final Moment m) { return h == Calls.LATER ? this.early(a, c, m) : this.go(a, c, h == Calls.NOW ? m : m.lazy()); }
+  /**
+   * sTLA+: what goes into the chain for an argument. Where there is no next state, TLC works it out again for each one who asks, see `LazyValue.keeps`: so a value that can still change is only for the first one who asks.
+   */
+  @Here private final Object argument(final Expr a, final int h, final Context c, final Moment m) { final Value v = this.first(a, h, c, m); return v == null ? Calls.given(this, a, c, m) : h == Calls.LATER || m.s1 != null ? v : this.ready(a, v, c, m); }
+  @Here private final Object ready(final Expr a, final Value v, final Context c, final Moment m) { return LazyValue.keeps(m.s1, v) ? v : LazyValue.ready(a, c, m.control, m.cm, v); }
   /** The first link of a chain, and one more, for an argument of a definition. */
-  @Here private final Context first(final FormalParamNode p, final Expr a, final int h, final Context c, final Moment m) { final Value v = this.first(a, h, c, m); return v != null ? Context.first(p, v) : Context.first(p, Calls.given(this, a, c, m)); }
-  @Here private final Context next(final Context c1, final FormalParamNode p, final Expr a, final int h, final Context c, final Moment m) { final Value v = this.first(a, h, c, m); return v != null ? c1.arg(p, v) : c1.arg(p, Calls.given(this, a, c, m)); }
+  @Here private final Context first(final FormalParamNode p, final Expr a, final int h, final Context c, final Moment m) { return Context.first(p, this.argument(a, h, c, m)); }
+  @Here private final Context next(final Context c1, final FormalParamNode p, final Expr a, final int h, final Context c, final Moment m) { return c1.arg(p, this.argument(a, h, c, m)); }
   /** sTLA+: LET, see `Forms.LET`. */
   @Jump private final Value lets(final Expr e, final Context c, final Moment m) {
     final Calls.Names n = (Calls.Names) e.known; if (!n.simple || m.s1 == null && !this.hushed || c.isOpen() || this.loud) return this.letsFar(e, c, m);
@@ -673,7 +678,7 @@ public abstract class Tool
   }
   @Apart private final Value letsFar(final Expr e, final Context c, final Moment m) {
     if (!this.once(c, m)) return this.evalImplLetInKind((LetInNode) e.node, c, m); final Calls.Names n = (Calls.Names) e.known; final Expr[] l = n.texts; Context c1 = c;
-    for (int i = 0; i < l.length; i++) { final int h = this.loud ? Calls.LATER : n.first[i]; final Value v = this.first(l[i], h, c1, m); c1 = v != null ? c1.with(n.names[i], v) : c1.with(n.names[i], Calls.given(this, l[i], c1, m)); }
+    for (int i = 0; i < l.length; i++) { final int h = this.loud ? Calls.LATER : n.first[i]; c1 = c1.with(n.names[i], this.argument(l[i], h, c1, m)); }
     return this.go(n.body, c1, m);
   }
   /** sTLA+: f[x], with one argument. */
@@ -695,7 +700,7 @@ public abstract class Tool
   /** sTLA+: a name without arguments that isn't one of the last two in the chain, or whose value somebody has to work out first; and a variable. It has been counted already. If it is something else, `applied` says what. */
   @Apart private final Value name(final Expr e, final Context c, final Moment m) {
     final Object v = Calls.found((SymbolNode) e.held, c, m);
-    if (v instanceof LazyValue) { if (m.s1 != null || this.hushed && ((LazyValue) v).isCalm(m.control)) { final Value w = ((LazyValue) v).getValue(this, m); if (!this.loud && ((LazyValue) v).isCalm()) c.settle(e.held, v, w); return w; } } else if (v instanceof Value && !(v instanceof OpValue)) return (Value) v;
+    if (v instanceof LazyValue) { if (m.s1 != null || this.hushed && ((LazyValue) v).isCalm(m.control)) { final Value w = ((LazyValue) v).getValue(this, m); if (!this.loud && ((LazyValue) v).isCalm() && LazyValue.keeps(m.s1, w)) c.settle(e.held, v, w); return w; } } else if (v instanceof Value && !(v instanceof OpValue)) return (Value) v;
     return this.applied((OpApplNode) e.node, c, m);
   }
   /** sTLA+: r.field. The node knows the field as soon as it was there once in a record, and the name of r, if it is one. */

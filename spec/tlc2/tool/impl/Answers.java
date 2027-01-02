@@ -13,7 +13,7 @@ import util.UniqueString;
  *
  * Nobody can notice it, because to work the call out once more would be the same again, step by step (`spec/WHY.md`, "Definitions that keep their last answers"):
  * - The definition reads no variable. All constants that it comes to are listed and sorted with all of their parts, so nothing in them changes any more (`Stirs.solids`). And nothing that it comes to prints, counts, draws, or asks for the time, whatever the rest of the specification does.
- * - Two questions are the same if their arguments have the same numbers, strings and so on, in the same kinds of values, written in the same order. Whatever is listed and sorted can't change any more. A record that nobody has sorted yet counts as that, with the order in which its fields were written (`Names`), because that can be seen in what is printed and in its DOMAIN.
+ * - Two questions are the same if they are asked in the same way (`way`), and their arguments have the same numbers, strings and so on, in the same kinds of values, written in the same order. Whatever is listed and sorted can't change any more. A record that nobody has sorted yet counts as that, with the order in which its fields were written (`Names`), because that can be seen in what is printed and in its DOMAIN.
  *   Its lists have to stay as they are: so it comes from the text of the specification, or its names stand in TLC's order. Then it only counts as sorted from some time on. If the definition has done that to one of its arguments, it's done again for the arguments of whoever asks.
  * - Inside of an instance, all that it has put in place of constants is a part of the question, too ({@link Frame}).
  * - The answer can't change any more either, or it's a new record with such parts, and then each one who asks gets a new one, too. There was no error and no warning on the way.
@@ -150,11 +150,15 @@ public final class Answers {
     final int w = x.luck[at]; if (w > 0) { x.luck[at] = w - 1; return p.work(t, k * Parts.SIZE + 1, c, m); } final Parts.Part q = p.part(k); final Value[] v = q.reads(l); if (v == null) return q.work(t, c, m); return x.part(t, q, at, v, c, m);
   }
   @Apart private Value part(final Tool t, final Parts.Part q, final int at, final Value[] v, final Context c, final Moment m) { final int n = v.length; return n <= 3 ? this.asked(t, q.of.loop, q, q, null, at, n, v[0], n > 1 ? v[1] : null, n > 2 ? v[2] : null, c, m) : this.asked(t, q.of.loop, q, q, null, at, 1, new TupleValue(v), null, null, c, m); }
+  /**
+   * How somebody asks: for the next state, in ENABLED, for a function that is only applied. Where there is no next state, that is a part of it, too: TLC works an argument out again there for each one who asks (`LazyValue.keeps`), so `F(r)'` can have another value than `F(r)`, if F compares its argument and then asks for its text.
+   */
+  @Here private static int way(final Moment m) { return m.s1 == null ? m.control | 1 << 6 : m.control; }
   /** The same for all: `n` values, and who has asked; `f`: in which instance, null if in none. It stands in each of them: a question for a definition is often asked some million times per second, and a call with so many values costs more than the comparison. */
   @Here private Value asked(final Tool t, final Expr e, final Work r, final Object of, final Frame f, final int at, final int n, final Value a, final Value b, final Value d, final Context c, final Moment m) {
-    this.left = PARTS; this.opens = 0; this.odd = false; this.codes = 1; this.hash = (r instanceof Parts.Part ? ((Parts.Part) r).key : at) ^ m.control << 24; if (f != null) this.hash = (this.hash ^ f.key) * MIX; if (n > 0 && !this.ask(a) || n > 1 && !this.ask(b) || n > 2 && !this.ask(d)) { for (int i = 0; i < this.opens; i++) this.open[i] = null; this.counts(at, -MISSED); return work(t, e, r, c, m); }
+    this.left = PARTS; this.opens = 0; this.odd = false; this.codes = 1; final int way = way(m); this.hash = (r instanceof Parts.Part ? ((Parts.Part) r).key : at) ^ way << 24; if (f != null) this.hash = (this.hash ^ f.key) * MIX; if (n > 0 && !this.ask(a) || n > 1 && !this.ask(b) || n > 2 && !this.ask(d)) { for (int i = 0; i < this.opens; i++) this.open[i] = null; this.counts(at, -MISSED); return work(t, e, r, c, m); }
     int h = this.hash; h ^= h >>> 15; h *= MIX; h ^= h >>> 13; final long was = this.codes; final int opens = this.opens; final int p = place(h, r); if (this.at[p] != h && this.at[p + 1] == h) this.swap(p); final Answer k = this.at[p] == h ? this.all[p] : null;
-    if (k != null && k.hash == h && k.of == of && k.control == m.control && k.was == was && (k.rows == null || this.rows(k.rows)) && (f == null ? k.in == null : f.same(k.in))) {
+    if (k != null && k.hash == h && k.of == of && k.control == way && k.was == was && (k.rows == null || this.rows(k.rows)) && (f == null ? k.in == null : f.same(k.in))) {
       this.may[0] = PARTS; if (Itself.same(k.a, a, this.may) && Itself.same(k.b, b, this.may) && Itself.same(k.c, d, this.may) && (k.then == 0 || apart(this.open, opens)) && (CHECK || t.costs(k.cost))) { // for tests, it's worked out once more, and that counts
         if (k.a != a) k.a = a; if (k.b != b) k.b = b; if (k.c != d) k.c = d; // the next one who asks has these objects sooner than the ones from before
         if (CHECK) return this.checks(t, e, r, c, m, k, opens); for (int i = 0; i < opens; i++) { if ((k.then & 1 << i) != 0) this.open[i].normalize(); this.open[i] = null; } this.counts(at, k.cost < 0 ? 16 : Math.min(k.cost, 1024) - FOUND); return k.text != null ? RecordValue.written(k.text, k.values, m.cm) : k.names != null ? new RecordValue(k.names, k.values, false, m.cm) : k.v;
@@ -178,6 +182,6 @@ public final class Answers {
     }
     int then = 0; if (open != null) { for (int i = 0; i < open.length; i++) if (open[i].isNormalized()) then |= 1 << i; if (then != 0 && (!t.only || !apart(open, open.length))) return v; }
     final int p = place(h, r); this.swap(p); Answer k = this.all[p]; if (k == null) this.all[p] = k = new Answer(); /* the older one of the two goes */ k.of = of; k.in = f; k.a = a; k.b = b; k.c = d; k.v = names == null ? v : null; k.names = names; k.text = text; k.values = values;
-    this.at[p] = k.hash = h; k.control = m.control; k.was = was; k.rows = rows; k.then = then; k.cost = cost < 0 || cost > 1 << 29 ? -1 : (int) cost; return v;
+    this.at[p] = k.hash = h; k.control = way(m); k.was = was; k.rows = rows; k.then = then; k.cost = cost < 0 || cost > 1 << 29 ? -1 : (int) cost; return v;
   }
 }

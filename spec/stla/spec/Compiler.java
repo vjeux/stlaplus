@@ -3699,6 +3699,8 @@ final class Compiler implements ToolGlobals {
   /** Operators in Java that apply an operator to one value after the other. The steps are the same, in the same order. */
   private V steps(String name, ExprOrOpArgNode[] args, V[] a, Scope c, V[] s0, V[] s1) {
     int i = name.lastIndexOf('.'); if (!name.startsWith("tlc2.overrides.") && !name.equals("tlc2.module.Sequences.SelectSeq")) throw ask("an operator as an argument");
+    // An operator whose whole text is a number or a string is that value for TLC, `LAMBDA a, b : 1` too. The methods of these modules want an operator, so Java fails before it calls them, also where there is nothing to apply it to. SelectSeq takes any value, and only looks at it if the sequence has an element.
+    if (!name.equals("tlc2.module.Sequences.SelectSeq")) for (ExprOrOpArgNode x : args) if (x instanceof OpArgNode) { Object f = lookup(((OpArgNode) x).getOp(), c); if (f instanceof Value && !(f instanceof OpValue)) throw ask("an operator that is a number or a string"); }
     switch (name.substring(i + 1)) {
       case "SelectSeq": { Bound b = row(a[0]); int x = code.cell(code.constant(Questions.NIL)); go(b, false, (in, v) -> code.when(in, () -> code.when(bool(applied(args[1], c, s0, s1, v)), () -> code.set(x, code.pair(code.get(x), box(v)))))); return new V.Any(q.tuple(code, code.get(x))); }
       case "foldSet": return fold(members(a[2]), false, a[1], (v, x) -> applied(args[0], c, s0, s1, v, x));

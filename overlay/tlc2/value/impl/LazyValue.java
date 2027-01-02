@@ -128,6 +128,14 @@ public class LazyValue extends Value {
   private boolean calm; private byte how;
   private volatile Value kept;
   /** sTLA+: for such a one: what the evaluator has to do for `expr`. */ private tlc2.tool.impl.Expr work;
+  /** sTLA+: a value for the first one who asks, and for nobody else, see {@link #keeps}. That is the body of the definition, before it does anything else (`Calls.first`), so no other thread can come first. */ private Value ready;
+  /** sTLA+: such a one, whose value for the first one who asks is there already. */
+  public static LazyValue ready(final tlc2.tool.impl.Expr e, final Context con, final int control, final CostModel cm, final Value v) { final LazyValue z = calm(e, con, control, cm); z.ready = v; return z; }
+  /**
+   * sTLA+: whether the value stays for the next one who asks. Where there is no next state, as in D(x)', UNCHANGED D(x) and the v of [A]_v, TLC works an argument out again for each one who asks. That is the same value each time, but another object: a record that one of them has compared is sorted from then on, and the next one gets one that isn't.
+   * So only a value in which nothing can change any more stays. From 1.45.0 to 1.59.0 each one did, and `(F([b |-> 1, a |-> 2]))'` with a `ToString` of the argument behind a comparison had another value than in TLC.
+   */
+  public static boolean keeps(final TLCState s1, final Value v) { return s1 != null || Itself.settled(v); }
   /** sTLA+: such a one. */
   public static LazyValue calm(final tlc2.tool.impl.Expr e, final Context con, final int control, final CostModel cm) { final LazyValue v = new LazyValue(e.node, con, true, cm); v.work = e; v.calm = true; v.how = (byte) (control & SAME); return v; }
   /** sTLA+: with one of these, TLC works it out once more for somebody who asks without it, or the other way round. */
@@ -211,7 +219,7 @@ public class LazyValue extends Value {
     Value res = getCachedValue(tool, s0, s1, control);
     if (res == null) {
       res = tool.eval(this.expr, this.con, s0, s1, control, getCostModel());
-      if (this.calm) { this.kept = res; return res; } // sTLA+
+      if (this.calm) { if (keeps(s1, res)) this.kept = res; return res; } // sTLA+
       if (this.cache != UNCACHABLE) {
         // Workers that race here each publish a whole entry, and whichever entry
         // stays, getCachedValue returns its value only for its states.
@@ -225,7 +233,7 @@ public class LazyValue extends Value {
 
   /** sTLA+: the same for the evaluator itself. */
   public final Value getValue(final Tool tool, final tlc2.tool.impl.Moment m) {
-    if (coverage || !this.calm(m.control)) return getValue(tool, m.s0, m.s1, m.control); Value v = this.kept; if (v == null) this.kept = v = tool.worked(this.work, this.con, this.cm == m.cm ? m : new tlc2.tool.impl.Moment(m.s0, m.s1, m.control, this.cm)); return v;
+    if (coverage || !this.calm(m.control)) return getValue(tool, m.s0, m.s1, m.control); Value v = this.kept; if (v != null) return v; v = this.ready; if (v != null) { this.ready = null; return v; } v = tool.worked(this.work, this.con, this.cm == m.cm ? m : new tlc2.tool.impl.Moment(m.s0, m.s1, m.control, this.cm)); if (keeps(m.s1, v)) this.kept = v; return v;
   }
 
   @Override
